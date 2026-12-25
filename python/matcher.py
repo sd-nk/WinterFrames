@@ -15,51 +15,65 @@ from PIL import Image, ImageOps
 from scipy.optimize import linear_sum_assignment
 
 
-def _ensure_clean_torchvision() -> bool:
+def _torchvision_is_healthy() -> bool:
     """
-    Test whether torchvision loads cleanly with the installed PyTorch.
-    If torchvision has an ABI mismatch (e.g. torch 2.10+cu128 with torchvision 0.22),
-    clean up partially initialized torchvision entries and disable torchvision inside
-    `transformers.utils.import_utils` so `Dinov2WithRegistersModel` loads cleanly
-    with pure PyTorch + PIL/NumPy on GPU.
+    Check torchvision in a SEPARATE process so a broken/mismatched torchvision
+    (e.g. torch 2.10 + torchvision 0.22 -> 'operator torchvision::nms does not exist')
+    can never half-register ops inside this process.
     """
+    import subprocess
     import sys
-
     try:
-        import torchvision  # type: ignore
-        _ = torchvision.transforms.InterpolationMode
-        return True
+        r = subprocess.run(
+            [sys.executable, "-c", "import torchvision; torchvision.transforms.InterpolationMode"],
+            capture_output=True, timeout=120,
+        )
+        return r.returncode == 0
     except Exception:
-        for mod_name in [k for k in list(sys.modules.keys()) if k == "torchvision" or k.startswith("torchvision.")]:
-            sys.modules.pop(mod_name, None)
-
-        os.environ["USE_TORCHVISION"] = "0"
-
-        # If transformers is already imported, flip its cached flag immediately
-        iu = sys.modules.get("transformers.utils.import_utils")
-        if iu is not None:
-            try:
-                setattr(iu, "_torchvision_available", False)
-            except Exception:
-                pass
         return False
 
 
-def _disable_transformers_torchvision_flag() -> None:
-    """Ensure transformers never tries to import broken/mismatched torchvision."""
+def _block_torchvision_for_transformers() -> None:
+    """Make transformers believe torchvision is not installed (before importing it)."""
+    import importlib.abc
+    import importlib.metadata
+    import importlib.util
     import sys
-    try:
-        import transformers.utils.import_utils as iu  # type: ignore
-        iu._torchvision_available = False
-        iu.is_torchvision_available = lambda: False
-    except Exception:
-        iu = sys.modules.get("transformers.utils.import_utils")
-        if iu is not None:
-            try:
-                setattr(iu, "_torchvision_available", False)
-                setattr(iu, "is_torchvision_available", lambda: False)
-            except Exception:
-                pass
+
+    os.environ["USE_TORCHVISION"] = "0"
+    for k in [k for k in list(sys.modules) if k == "torchvision" or k.startswith("torchvision.")]:
+        sys.modules.pop(k, None)
+
+    class _TVBlocker(importlib.abc.MetaPathFinder):
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname == "torchvision" or fullname.startswith("torchvision."):
+                raise ModuleNotFoundError(f"No module named '{fullname}' (disabled by WinterFrames)")
+            return None
+
+    if not any(type(f).__name__ == "_TVBlocker" for f in sys.meta_path):
+        sys.meta_path.insert(0, _TVBlocker())
+
+    _orig_find_spec = importlib.util.find_spec
+    def _find_spec(name, package=None):
+        if name == "torchvision" or str(name).startswith("torchvision."):
+            return None
+        return _orig_find_spec(name, package)
+    importlib.util.find_spec = _find_spec
+
+    _orig_version = importlib.metadata.version
+    def _version(name):
+        if str(name).lower() == "torchvision":
+            raise importlib.metadata.PackageNotFoundError(name)
+        return _orig_version(name)
+    importlib.metadata.version = _version
+
+    iu = sys.modules.get("transformers.utils.import_utils")
+    if iu is not None:
+        try:
+            iu._torchvision_available = False
+            iu.is_torchvision_available = lambda: False
+        except Exception:
+            pass
 
 
 def detect_hardware_and_model(model_dir: str) -> Dict[str, Any]:
@@ -130,8 +144,16 @@ def detect_hardware_and_model(model_dir: str) -> Dict[str, Any]:
         transformers_available = importlib.util.find_spec("transformers") is not None
     except Exception:
         pass
+    safetensors_available = False
+    try:
+        import importlib.util
+        safetensors_available = importlib.util.find_spec("safetensors") is not None
+    except Exception:
+        pass
 
-    ready_dinov2 = has_weights and torch_available and transformers_available
+    # Built-in pure-PyTorch DINOv2 loader needs only torch (+ safetensors for .safetensors)
+    loader_ok = transformers_available or safetensors_available or ("pytorch_model.bin" in weight_files)
+    ready_dinov2 = has_weights and torch_available and loader_ok
     device = "cuda" if (ready_dinov2 and cuda_available) else "cpu"
 
     return {
@@ -221,21 +243,11 @@ class OfflineDINOv2Embedder:
             import json
             import torch  # type: ignore
 
-            tv_ok = _ensure_clean_torchvision()
-            if not tv_ok:
-                if progress_cb:
-                    progress_cb("Isolated mismatched torchvision — using pure PyTorch + PIL/NumPy (GPU unaffected).")
-                _disable_transformers_torchvision_flag()
-
             os.environ["HF_HUB_OFFLINE"] = "1"
             os.environ["TRANSFORMERS_OFFLINE"] = "1"
-            os.environ["USE_TORCHVISION"] = "1" if tv_ok else "0"
-
-            from transformers import AutoModel  # type: ignore
-
             self._torch = torch
 
-            # Read preprocessor_config.json directly (fast, zero torchvision dependency!)
+            # Read preprocessor_config.json directly (zero torchvision dependency)
             self._img_size = 224
             self._mean = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 3, 1, 1)
             self._std = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(1, 3, 1, 1)
@@ -254,21 +266,35 @@ class OfflineDINOv2Embedder:
                         self._std = np.array(pp_cfg["image_std"], dtype=np.float32).reshape(1, 3, 1, 1)
                 except Exception:
                     pass
+            self.processor = None  # always use the built-in PIL+NumPy preprocessor
 
-            # Only use AutoImageProcessor if torchvision is healthy; otherwise use built-in exact PIL+NumPy preprocessor
-            if tv_ok:
-                try:
-                    from transformers import AutoImageProcessor  # type: ignore
-                    self.processor = AutoImageProcessor.from_pretrained(
-                        model_dir, local_files_only=True
-                    )
-                except Exception:
-                    self.processor = None
-            else:
-                self.processor = None
+            # 1) Built-in pure-PyTorch DINOv2 (no transformers / torchvision at all)
+            pure_err = None
+            try:
+                import sys as _sys
+                _here = str(Path(__file__).resolve().parent)
+                if _here not in _sys.path:
+                    _sys.path.insert(0, _here)
+                from dinov2_pure import load_pure_dinov2
+                self.model = load_pure_dinov2(model_dir)
+                if progress_cb:
+                    progress_cb("DINOv2 loaded with built-in pure PyTorch engine (no torchvision needed).")
+            except Exception as exc:
+                pure_err = exc
+                self.model = None
 
-            self.model = AutoModel.from_pretrained(model_dir, local_files_only=True)
-            self.model.eval()
+            # 2) Fallback: transformers, with torchvision disabled if it is broken
+            if self.model is None:
+                if progress_cb:
+                    progress_cb(f"Built-in loader failed ({pure_err}); trying transformers...")
+                if not _torchvision_is_healthy():
+                    _block_torchvision_for_transformers()
+                    if progress_cb:
+                        progress_cb("Mismatched torchvision detected and disabled for transformers.")
+                from transformers import AutoModel  # type: ignore
+                self.model = AutoModel.from_pretrained(model_dir, local_files_only=True)
+                self.model.eval()
+
             try:
                 self.model.to(self.device)
             except Exception as exc:
@@ -341,10 +367,17 @@ class OfflineDINOv2Embedder:
                 else:
                     outputs = self.model(**inputs)
 
-                # Use CLS token + mean of patch tokens (richer scene geometry for dams!)
+                # Use CLS token + mean of patch tokens (excluding register tokens)
                 last_hidden = outputs.last_hidden_state.float()
                 cls_tok = last_hidden[:, 0, :]
-                patch_mean = last_hidden[:, 1:, :].mean(dim=1)
+                patch_start = int(
+                    getattr(
+                        outputs,
+                        "num_prefix_tokens",
+                        1 + int(getattr(getattr(self.model, "config", None), "num_register_tokens", 0)),
+                    )
+                )
+                patch_mean = last_hidden[:, patch_start:, :].mean(dim=1)
                 emb = torch.cat([cls_tok, patch_mean], dim=-1)
                 emb = torch.nn.functional.normalize(emb, p=2, dim=-1)
                 all_vecs.append(emb.cpu().numpy().astype(np.float32))
