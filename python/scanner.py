@@ -1,0 +1,439 @@
+"""
+WinterFrames - Folder Scanner, Facility Pairing, EXIF & Excel Metadata Extractor
+"""
+from __future__ import annotations
+
+import os
+import re
+import unicodedata
+from collections import Counter
+from dataclasses import dataclass, asdict
+from difflib import SequenceMatcher
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from PIL import Image, ExifTags
+
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
+EXCEL_EXTS = {".xlsm", ".xlsx"}
+
+
+def normalize_text(text: str) -> str:
+    """Normalize Japanese full-width/half-width text for resilient matching."""
+    return unicodedata.normalize("NFKC", text or "").strip()
+
+
+def extract_facility_code(folder_name: str) -> Optional[str]:
+    """
+    Extract leading numeric facility ID from folder names such as:
+    '039-00_二又砂防堰堤' -> '039'
+    '039-00二又砂防堰堤'  -> '039'
+    '041_新地砂防堰堤'    -> '041'
+    '138_広河原第一砂防堰堤_森1109' -> '138'
+    """
+    norm = normalize_text(folder_name)
+    m = re.match(r"^(\d{1,5})(?:[-_]\d+)?", norm)
+    if m:
+        # Canonicalize by stripping leading zeros for comparison, keep raw digits too
+        return str(int(m.group(1)))
+    return None
+
+
+def extract_facility_name_core(folder_name: str) -> str:
+    """Extract core Japanese facility name without code prefix or inspector/date suffixes."""
+    norm = normalize_text(folder_name)
+    # Strip leading code like 039-00_ or 041_ or 043-00
+    norm = re.sub(r"^\d{1,5}(?:-\d+)?[\s_]*", "", norm)
+    # Strip trailing inspector/date suffix like _川崎260716 or _森1109
+    norm = re.sub(r"[_＿\s]+[^\s_＿]*\d{4,}$", "", norm)
+    # Remove remaining whitespace and underscores
+    norm = re.sub(r"[\s_＿\-]+", "", norm)
+    return norm
+
+
+def parse_photo_filename(filename: str) -> Tuple[Optional[int], str, str]:
+    """
+    Parse structured old photo filename such as:
+    '0_全景.JPG' -> (0, '全景', '全景')
+    '3_副堰堤右岸袖部.JPG' -> (3, '3', '副堰堤右岸袖部')
+    '14_銘板状況.JPG' -> (14, '14', '銘板状況')
+    """
+    stem = Path(filename).stem
+    norm = normalize_text(stem)
+    m = re.match(r"^(\d+)[_\-\s]+(.*)$", norm)
+    if m:
+        num = int(m.group(1))
+        caption = m.group(2).strip()
+        label = "全景" if num == 0 and ("全景" in caption or caption == "") else str(num)
+        return num, label, caption
+    if "全景" in norm:
+        return 0, "全景", norm
+    return None, norm, norm
+
+
+def list_images(folder: Path, recursive: bool = False, exclude_patrol: bool = True) -> List[Path]:
+    """List image files in a folder, optionally excluding 巡視 (patrol) subfolders."""
+    if not folder or not folder.is_dir():
+        return []
+    images: List[Path] = []
+    if recursive:
+        for root, dirs, files in os.walk(folder):
+            if exclude_patrol:
+                dirs[:] = [d for d in dirs if "巡視" not in d]
+            for f in sorted(files):
+                if f.startswith("~$") or f.startswith("."):
+                    continue
+                p = Path(root) / f
+                if p.suffix.lower() in IMAGE_EXTS:
+                    images.append(p)
+    else:
+        for p in sorted(folder.iterdir()):
+            if p.is_file() and not p.name.startswith("~$") and not p.name.startswith("."):
+                if p.suffix.lower() in IMAGE_EXTS:
+                    images.append(p)
+    return images
+
+
+def find_year_dir(facility_dir: Path) -> Path:
+    """
+    Find year subfolder such as R07, R06, R08 inside a facility folder.
+    If none exists (files are directly inside facility_dir), return facility_dir.
+    """
+    year_dirs: List[Path] = []
+    for p in sorted(facility_dir.iterdir()):
+        if p.is_dir():
+            norm = normalize_text(p.name)
+            if re.match(r"^[RrHh]\d{1,2}$", norm):
+                year_dirs.append(p)
+    if year_dirs:
+        return year_dirs[-1]
+    return facility_dir
+
+
+def find_excel_file(search_dir: Path) -> Optional[Path]:
+    """Find the primary .xlsm (preferred) or .xlsx file inside search_dir."""
+    xlsm_files: List[Path] = []
+    xlsx_files: List[Path] = []
+    for p in sorted(search_dir.iterdir()):
+        if not p.is_file() or p.name.startswith("~$"):
+            continue
+        ext = p.suffix.lower()
+        if ext == ".xlsm":
+            xlsm_files.append(p)
+        elif ext == ".xlsx":
+            xlsx_files.append(p)
+    if xlsm_files:
+        return xlsm_files[0]
+    if xlsx_files:
+        return xlsx_files[0]
+    return None
+
+
+def find_photo_folders(year_dir: Path) -> Tuple[Optional[Path], Optional[Path], Optional[Path]]:
+    """
+    Locate (photo_root_dir, form6_1_dir, form6_2_dir) inside a facility's year folder.
+    Example:
+      photo_root_dir: 039-00_二又砂防堰堤（点検写真）
+      form6_1_dir:    様式6-1_施設及び変状状況
+      form6_2_dir:    様式6-2_施設周辺状況
+    """
+    photo_root: Optional[Path] = None
+    form6_1: Optional[Path] = None
+    form6_2: Optional[Path] = None
+
+    # Candidate directories at depth 1
+    subdirs = [p for p in sorted(year_dir.iterdir()) if p.is_dir()]
+    for d in subdirs:
+        norm = normalize_text(d.name)
+        if "点検写真" in norm:
+            photo_root = d
+            break
+
+    # If not named 点検写真, search for any subdir containing 様式6-1 or 様式6-2
+    search_roots = [photo_root] if photo_root else subdirs + [year_dir]
+    for root in search_roots:
+        if not root or not root.is_dir():
+            continue
+        for child in sorted(root.iterdir()):
+            if not child.is_dir():
+                continue
+            norm = normalize_text(child.name).replace(" ", "")
+            if re.search(r"様式[-]?6[-]1", norm) or "施設及び変状状況" in norm:
+                form6_1 = child
+                if photo_root is None and root != year_dir:
+                    photo_root = root
+            elif re.search(r"様式[-]?6[-]2", norm) or "施設周辺状況" in norm:
+                form6_2 = child
+                if photo_root is None and root != year_dir:
+                    photo_root = root
+        if form6_1 or form6_2:
+            break
+
+    return photo_root, form6_1, form6_2
+
+
+def extract_exif_datetime_summary(image_paths: List[Path]) -> Dict[str, str]:
+    """
+    Read EXIF DateTimeOriginal from new year photos to suggest inspection date & start/end time.
+    """
+    timestamps: List[Tuple[str, str]] = []
+    # Sample up to 60 images for speed
+    for p in image_paths[:60]:
+        try:
+            with Image.open(p) as img:
+                exif = img.getexif()
+                if not exif:
+                    continue
+                # 36867 = DateTimeOriginal, 306 = DateTime
+                dt_str = exif.get(36867) or exif.get(306)
+                if not dt_str:
+                    # Try Exif IFD
+                    try:
+                        exif_ifd = exif.get_ifd(0x8769)
+                        dt_str = exif_ifd.get(36867) or exif_ifd.get(36868)
+                    except Exception:
+                        pass
+                if dt_str and isinstance(dt_str, str):
+                    m = re.match(r"(\d{4}):(\d{2}):(\d{2})\s+(\d{2}):(\d{2})", dt_str.strip())
+                    if m:
+                        date_iso = f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+                        time_hm = f"{m.group(4)}:{m.group(5)}"
+                        timestamps.append((date_iso, time_hm))
+        except Exception:
+            continue
+
+    if not timestamps:
+        return {"date_iso": "", "start_time": "", "end_time": ""}
+
+    # Pick the most frequent date
+    date_counts = Counter(d for d, _ in timestamps)
+    best_date = date_counts.most_common(1)[0][0]
+    times = sorted(t for d, t in timestamps if d == best_date)
+    return {
+        "date_iso": best_date,
+        "start_time": times[0] if times else "",
+        "end_time": times[-1] if times else "",
+    }
+
+
+def extract_excel_metadata(excel_path: Optional[Path]) -> Dict[str, Any]:
+    """
+    Quickly inspect an .xlsm/.xlsx file using openpyxl read_only mode to extract:
+    - 地整 (bureau)
+    - 事務所 (office)
+    - 点検種別 (inspection_type)
+    - 点検手法 (inspection_method)
+    - 点検年月日 (old_date)
+    - 点検時刻 (old_start_time, old_end_time)
+    - 点検者 (inspectors)
+    - Sheet names present (6-1, 6-2, 7-1, 7-2)
+    """
+    result: Dict[str, Any] = {
+        "bureau": "",
+        "office": "",
+        "inspection_type": "定期点検",
+        "inspection_method": "人力点検",
+        "old_date": "",
+        "old_start_time": "",
+        "old_end_time": "",
+        "inspectors": "",
+        "sheets_found": [],
+    }
+    if not excel_path or not excel_path.is_file():
+        return result
+
+    try:
+        import openpyxl
+
+        wb = openpyxl.load_workbook(excel_path, read_only=True, data_only=True)
+        sheet_names = list(wb.sheetnames)
+        result["sheets_found"] = sheet_names
+
+        # Pick 様式-6-1 first if available, else check first few sheets
+        target_sheets = []
+        for s in sheet_names:
+            norm = normalize_text(s).replace(" ", "")
+            if "6-1" in norm or "6－1" in s:
+                target_sheets.insert(0, s)
+            elif "6-2" in norm or "7-1" in norm:
+                target_sheets.append(s)
+        if not target_sheets and sheet_names:
+            target_sheets = sheet_names[:3]
+
+        label_map = {
+            "地整": "bureau",
+            "事務所": "office",
+            "点検種別": "inspection_type",
+            "点検手法": "inspection_method",
+            "点検年月日": "old_date",
+            "点検者": "inspectors",
+        }
+
+        for sname in target_sheets:
+            ws = wb[sname]
+            found_any = False
+            for r_idx, row in enumerate(ws.iter_rows(min_row=1, max_row=25, max_col=40, values_only=True), start=1):
+                for c_idx, val in enumerate(row):
+                    if val is None:
+                        continue
+                    text = normalize_text(str(val)).replace(" ", "")
+                    if text in label_map:
+                        # Look right for the first non-empty cell
+                        for nxt in row[c_idx + 1 : c_idx + 8]:
+                            if nxt is not None and str(nxt).strip() != "":
+                                result[label_map[text]] = str(nxt).strip()
+                                found_any = True
+                                break
+                    elif text == "点検時刻":
+                        # Expect e.g. '16時10分', '～', '17時40分'
+                        vals = [str(x).strip() for x in row[c_idx + 1 : c_idx + 10] if x is not None and str(x).strip() != ""]
+                        time_parts = [v for v in vals if v not in ("～", "~", "-", "−")]
+                        if len(time_parts) >= 1:
+                            result["old_start_time"] = time_parts[0]
+                            found_any = True
+                        if len(time_parts) >= 2:
+                            result["old_end_time"] = time_parts[1]
+            if found_any:
+                break
+        wb.close()
+    except Exception as e:
+        result["error"] = str(e)
+
+    return result
+
+
+def scan_workspace(
+    old_root_str: str,
+    new_root_str: str,
+    include_subfolders_new: bool = False,
+    exclude_patrol: bool = True,
+) -> Dict[str, Any]:
+    """
+    Scan both old-year root and new-year root folders, pair facilities automatically,
+    and collect all metadata, Excel paths, and photo lists.
+    """
+    old_root = Path(old_root_str)
+    new_root = Path(new_root_str)
+
+    if not old_root.is_dir():
+        raise ValueError(f"Old year folder does not exist: {old_root_str}")
+    if not new_root.is_dir():
+        raise ValueError(f"New year folder does not exist: {new_root_str}")
+
+    old_dirs = [p for p in sorted(old_root.iterdir()) if p.is_dir() and not p.name.startswith(".")]
+    new_dirs = [p for p in sorted(new_root.iterdir()) if p.is_dir() and not p.name.startswith(".")]
+
+    # Index new_dirs for pairing
+    new_dir_info = []
+    for nd in new_dirs:
+        new_dir_info.append({
+            "path": nd,
+            "name": nd.name,
+            "code": extract_facility_code(nd.name),
+            "core": extract_facility_name_core(nd.name),
+        })
+
+    used_new_paths = set()
+    facilities = []
+
+    for od in old_dirs:
+        o_code = extract_facility_code(od.name)
+        o_core = extract_facility_name_core(od.name)
+
+        # Find best matching new directory
+        best_new = None
+        best_score = -1.0
+        for ni in new_dir_info:
+            if ni["path"] in used_new_paths:
+                continue
+            score = 0.0
+            if o_code and ni["code"] and o_code == ni["code"]:
+                score += 1.0
+            if o_core and ni["core"]:
+                score += SequenceMatcher(None, o_core, ni["core"]).ratio()
+            if score > best_score:
+                best_score = score
+                best_new = ni
+
+        matched_new_path: Optional[Path] = None
+        pair_confidence = 0.0
+        if best_new is not None and best_score >= 0.75:
+            matched_new_path = best_new["path"]
+            used_new_paths.add(matched_new_path)
+            pair_confidence = min(1.0, best_score / 2.0) if (o_code and best_new["code"]) else best_score
+
+        year_dir = find_year_dir(od)
+        excel_file = find_excel_file(year_dir)
+        photo_root, form6_1_dir, form6_2_dir = find_photo_folders(year_dir)
+
+        old_photos_6_1 = []
+        if form6_1_dir:
+            for img_p in list_images(form6_1_dir, recursive=False):
+                num, label, caption = parse_photo_filename(img_p.name)
+                old_photos_6_1.append({
+                    "path": str(img_p),
+                    "filename": img_p.name,
+                    "category": "6-1",
+                    "photo_number": num,
+                    "photo_label": label,
+                    "caption": caption,
+                })
+
+        old_photos_6_2 = []
+        if form6_2_dir:
+            for img_p in list_images(form6_2_dir, recursive=False):
+                num, label, caption = parse_photo_filename(img_p.name)
+                old_photos_6_2.append({
+                    "path": str(img_p),
+                    "filename": img_p.name,
+                    "category": "6-2",
+                    "photo_number": num,
+                    "photo_label": label,
+                    "caption": caption,
+                })
+
+        new_images: List[Path] = []
+        if matched_new_path:
+            new_images = list_images(
+                matched_new_path,
+                recursive=include_subfolders_new,
+                exclude_patrol=exclude_patrol,
+            )
+
+        exif_summary = extract_exif_datetime_summary(new_images)
+        excel_meta = extract_excel_metadata(excel_file)
+
+        facilities.append({
+            "id": od.name,
+            "old_folder_name": od.name,
+            "old_folder_path": str(od),
+            "year_folder_name": year_dir.name if year_dir != od else "",
+            "year_folder_path": str(year_dir),
+            "excel_path": str(excel_file) if excel_file else "",
+            "excel_name": excel_file.name if excel_file else "",
+            "photo_root_path": str(photo_root) if photo_root else "",
+            "form6_1_dir": str(form6_1_dir) if form6_1_dir else "",
+            "form6_2_dir": str(form6_2_dir) if form6_2_dir else "",
+            "old_photos_6_1": old_photos_6_1,
+            "old_photos_6_2": old_photos_6_2,
+            "old_photo_count": len(old_photos_6_1) + len(old_photos_6_2),
+            "new_folder_name": matched_new_path.name if matched_new_path else "",
+            "new_folder_path": str(matched_new_path) if matched_new_path else "",
+            "pair_confidence": round(pair_confidence, 3),
+            "new_photos": [str(p) for p in new_images],
+            "new_photo_count": len(new_images),
+            "exif_suggested": exif_summary,
+            "excel_metadata": excel_meta,
+            "selected": bool(matched_new_path and excel_file and (len(old_photos_6_1) + len(old_photos_6_2) > 0)),
+        })
+
+    available_new_folders = [
+        {"name": nd.name, "path": str(nd)} for nd in new_dirs
+    ]
+
+    return {
+        "old_root": str(old_root),
+        "new_root": str(new_root),
+        "facilities": facilities,
+        "available_new_folders": available_new_folders,
+    }

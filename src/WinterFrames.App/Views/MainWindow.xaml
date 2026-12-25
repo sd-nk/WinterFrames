@@ -1,0 +1,762 @@
+<Window x:Class="WinterFrames.App.Views.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:loc="clr-namespace:WinterFrames.App.Localization"
+        Title="WinterFrames — Sabo Dam Inspection Automator"
+        Width="1380" Height="860"
+        MinWidth="1100" MinHeight="700"
+        WindowStartupLocation="CenterScreen"
+        Background="{StaticResource BgCanvas}">
+
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="245"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+
+        <!-- ==================== LEFT SIDEBAR ==================== -->
+        <Border Grid.Column="0" Background="{StaticResource BgSidebar}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,0,1,0">
+            <DockPanel Margin="16,20">
+                <!-- Brand Header -->
+                <StackPanel DockPanel.Dock="Top" Margin="0,0,0,22">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border Width="34" Height="34" CornerRadius="9" Margin="0,0,10,0">
+                            <Border.Background>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                    <GradientStop Color="#3B82F6" Offset="0"/>
+                                    <GradientStop Color="#06B6D4" Offset="1"/>
+                                </LinearGradientBrush>
+                            </Border.Background>
+                            <TextBlock Text="WF" Foreground="White" FontWeight="Bold" FontSize="14"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="{Binding [AppTitle], Source={x:Static loc:Loc.Instance}}"
+                                       Foreground="{StaticResource TextPrimary}" FontSize="17" FontWeight="Bold"/>
+                            <TextBlock Text="DINOv2 • Excel .xlsm" Foreground="{StaticResource AccentCyan}" FontSize="11"/>
+                        </StackPanel>
+                    </StackPanel>
+                    <TextBlock Text="{Binding [AppSubtitle], Source={x:Static loc:Loc.Instance}}"
+                               Foreground="{StaticResource TextSecondary}" FontSize="11.5" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                </StackPanel>
+
+                <!-- Bottom Controls: Language Toggle & Hardware Status -->
+                <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+                    <Border Background="#131C31" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="10" Margin="0,0,0,10">
+                        <StackPanel>
+                            <TextBlock Text="AI ENGINE / GPU" Foreground="{StaticResource TextMuted}" FontSize="10" FontWeight="Bold"/>
+                            <TextBlock Text="{Binding EnvInfo.SummaryBadge}" Foreground="{StaticResource AccentCyan}"
+                                       FontSize="11.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                        </StackPanel>
+                    </Border>
+
+                    <Button Command="{Binding ToggleLanguageCommand}" Style="{StaticResource SecondaryButton}" HorizontalContentAlignment="Center">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="🌐 " FontSize="13"/>
+                            <TextBlock Text="{Binding [LangToggle], Source={x:Static loc:Loc.Instance}}" FontWeight="SemiBold"/>
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+
+                <!-- 5-Step Navigation Menu -->
+                <StackPanel VerticalAlignment="Top">
+                    <Button Command="{Binding GoToStepCommand}" CommandParameter="0"
+                            Background="{Binding CurrentStep, Converter={StaticResource StepBg}, ConverterParameter=0}"
+                            Foreground="{StaticResource TextPrimary}" BorderThickness="0" Padding="12,11" Margin="0,0,0,6"
+                            HorizontalContentAlignment="Left" Cursor="Hand">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border Background="{TemplateBinding Background}" CornerRadius="9" Padding="{TemplateBinding Padding}">
+                                    <ContentPresenter/>
+                                </Border>
+                            </ControlTemplate>
+                        </Button.Template>
+                        <TextBlock Text="{Binding [Step1Title], Source={x:Static loc:Loc.Instance}}" FontSize="13.5" FontWeight="SemiBold"/>
+                    </Button>
+
+                    <Button Command="{Binding GoToStepCommand}" CommandParameter="1"
+                            Background="{Binding CurrentStep, Converter={StaticResource StepBg}, ConverterParameter=1}"
+                            Foreground="{StaticResource TextPrimary}" BorderThickness="0" Padding="12,11" Margin="0,0,0,6"
+                            HorizontalContentAlignment="Left" Cursor="Hand">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border Background="{TemplateBinding Background}" CornerRadius="9" Padding="{TemplateBinding Padding}">
+                                    <ContentPresenter/>
+                                </Border>
+                            </ControlTemplate>
+                        </Button.Template>
+                        <TextBlock Text="{Binding [Step2Title], Source={x:Static loc:Loc.Instance}}" FontSize="13.5" FontWeight="SemiBold"/>
+                    </Button>
+
+                    <Button Command="{Binding GoToStepCommand}" CommandParameter="2"
+                            Background="{Binding CurrentStep, Converter={StaticResource StepBg}, ConverterParameter=2}"
+                            Foreground="{StaticResource TextPrimary}" BorderThickness="0" Padding="12,11" Margin="0,0,0,6"
+                            HorizontalContentAlignment="Left" Cursor="Hand">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border Background="{TemplateBinding Background}" CornerRadius="9" Padding="{TemplateBinding Padding}">
+                                    <ContentPresenter/>
+                                </Border>
+                            </ControlTemplate>
+                        </Button.Template>
+                        <TextBlock Text="{Binding [Step3Title], Source={x:Static loc:Loc.Instance}}" FontSize="13.5" FontWeight="SemiBold"/>
+                    </Button>
+
+                    <Button Command="{Binding GoToStepCommand}" CommandParameter="3"
+                            Background="{Binding CurrentStep, Converter={StaticResource StepBg}, ConverterParameter=3}"
+                            Foreground="{StaticResource TextPrimary}" BorderThickness="0" Padding="12,11" Margin="0,0,0,6"
+                            HorizontalContentAlignment="Left" Cursor="Hand">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border Background="{TemplateBinding Background}" CornerRadius="9" Padding="{TemplateBinding Padding}">
+                                    <ContentPresenter/>
+                                </Border>
+                            </ControlTemplate>
+                        </Button.Template>
+                        <TextBlock Text="{Binding [Step4Title], Source={x:Static loc:Loc.Instance}}" FontSize="13.5" FontWeight="SemiBold"/>
+                    </Button>
+
+                    <Button Command="{Binding GoToStepCommand}" CommandParameter="4"
+                            Background="{Binding CurrentStep, Converter={StaticResource StepBg}, ConverterParameter=4}"
+                            Foreground="{StaticResource TextPrimary}" BorderThickness="0" Padding="12,11" Margin="0,0,0,6"
+                            HorizontalContentAlignment="Left" Cursor="Hand">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border Background="{TemplateBinding Background}" CornerRadius="9" Padding="{TemplateBinding Padding}">
+                                    <ContentPresenter/>
+                                </Border>
+                            </ControlTemplate>
+                        </Button.Template>
+                        <TextBlock Text="{Binding [Step5Title], Source={x:Static loc:Loc.Instance}}" FontSize="13.5" FontWeight="SemiBold"/>
+                    </Button>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- ==================== MAIN CONTENT AREA ==================== -->
+        <Grid Grid.Column="1" Margin="24,20">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <!-- Live Progress Banner (Visible when Busy) -->
+            <Border Grid.Row="0" Margin="0,0,0,14" Background="#132238" BorderBrush="#38BDF8" BorderThickness="1" CornerRadius="10" Padding="12,10"
+                    Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,6">
+                        <TextBlock DockPanel.Dock="Right" Text="{Binding ProgressPercent, StringFormat={}{0}%}" Foreground="{StaticResource AccentCyan}" FontWeight="Bold"/>
+                        <TextBlock Text="{Binding ProgressMessage}" Foreground="{StaticResource TextPrimary}" FontWeight="SemiBold"/>
+                    </DockPanel>
+                    <ProgressBar Minimum="0" Maximum="100" Value="{Binding ProgressPercent}" Height="7"
+                                 Background="#0F172A" Foreground="#38BDF8" BorderThickness="0"/>
+                </StackPanel>
+            </Border>
+
+            <!-- ==================== STEP 0: FOLDERS & PAIRING ==================== -->
+            <Grid Grid.Row="1" Visibility="{Binding CurrentStep, Converter={StaticResource StepVis}, ConverterParameter=0}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <StackPanel Grid.Row="0" Margin="0,0,0,14">
+                    <TextBlock Text="{Binding [Step1Header], Source={x:Static loc:Loc.Instance}}" FontSize="22" FontWeight="Bold"/>
+                    <TextBlock Text="{Binding [Step1Desc], Source={x:Static loc:Loc.Instance}}" Foreground="{StaticResource TextSecondary}" FontSize="13" Margin="0,4,0,0"/>
+                </StackPanel>
+
+                <!-- Folder Selection Card -->
+                <Border Grid.Row="1" Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+                    <StackPanel>
+                        <!-- Old Root -->
+                        <TextBlock Text="{Binding [OldFolderLabel], Source={x:Static loc:Loc.Instance}}" Foreground="{StaticResource TextSecondary}" FontSize="12" Margin="0,0,0,4"/>
+                        <DockPanel Margin="0,0,0,10">
+                            <Button DockPanel.Dock="Right" Content="{Binding [Browse], Source={x:Static loc:Loc.Instance}}"
+                                    Command="{Binding BrowseOldFolderCommand}" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Width="105"/>
+                            <TextBox Text="{Binding OldRootFolder, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBox}"/>
+                        </DockPanel>
+
+                        <!-- New Root -->
+                        <TextBlock Text="{Binding [NewFolderLabel], Source={x:Static loc:Loc.Instance}}" Foreground="{StaticResource TextSecondary}" FontSize="12" Margin="0,0,0,4"/>
+                        <DockPanel Margin="0,0,0,10">
+                            <Button DockPanel.Dock="Right" Content="{Binding [Browse], Source={x:Static loc:Loc.Instance}}"
+                                    Command="{Binding BrowseNewFolderCommand}" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Width="105"/>
+                            <TextBox Text="{Binding NewRootFolder, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBox}"/>
+                        </DockPanel>
+
+                        <!-- Output Root -->
+                        <TextBlock Text="{Binding [OutFolderLabel], Source={x:Static loc:Loc.Instance}}" Foreground="{StaticResource AccentSuccess}" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                        <DockPanel Margin="0,0,0,12">
+                            <Button DockPanel.Dock="Right" Content="{Binding [Browse], Source={x:Static loc:Loc.Instance}}"
+                                    Command="{Binding BrowseOutputFolderCommand}" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Width="105"/>
+                            <TextBox Text="{Binding OutputRootFolder, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBox}"/>
+                        </DockPanel>
+
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" Content="{Binding [ScanFolders], Source={x:Static loc:Loc.Instance}}"
+                                    Command="{Binding ScanFoldersCommand}" Style="{StaticResource PrimaryButton}" Padding="20,9"/>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <CheckBox IsChecked="{Binding ExcludePatrol}" Foreground="{StaticResource TextSecondary}" Margin="0,0,18,0"
+                                          Content="{Binding [ExcludePatrol], Source={x:Static loc:Loc.Instance}}"/>
+                                <CheckBox IsChecked="{Binding IncludeSubfoldersNew}" Foreground="{StaticResource TextSecondary}"
+                                          Content="{Binding [IncludeSubfolders], Source={x:Static loc:Loc.Instance}}"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- Matched Facilities Table -->
+                <Border Grid.Row="2" Style="{StaticResource CardBorder}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <DockPanel Grid.Row="0" Margin="0,0,0,10">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <Button Content="{Binding [SelectAll], Source={x:Static loc:Loc.Instance}}"
+                                        Command="{Binding SelectAllFacilitiesCommand}" Style="{StaticResource SecondaryButton}" Padding="10,5" Margin="0,0,6,0"/>
+                                <Button Content="{Binding [SelectNone], Source={x:Static loc:Loc.Instance}}"
+                                        Command="{Binding ClearAllFacilitiesCommand}" Style="{StaticResource SecondaryButton}" Padding="10,5"/>
+                            </StackPanel>
+                            <TextBlock Text="{Binding [FacilitiesHeader], Source={x:Static loc:Loc.Instance}}" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        </DockPanel>
+
+                        <DataGrid Grid.Row="1" ItemsSource="{Binding Facilities}" Style="{StaticResource DarkDataGrid}">
+                            <DataGrid.Columns>
+                                <DataGridCheckBoxColumn Binding="{Binding Selected, UpdateSourceTrigger=PropertyChanged}" Width="52">
+                                    <DataGridCheckBoxColumn.HeaderTemplate>
+                                        <DataTemplate><TextBlock Text="{Binding [ColUse], Source={x:Static loc:Loc.Instance}}"/></DataTemplate>
+                                    </DataGridCheckBoxColumn.HeaderTemplate>
+                                </DataGridCheckBoxColumn>
+                                <DataGridTextColumn Binding="{Binding OldFolderName}" IsReadOnly="True" Width="1.2*">
+                                    <DataGridTextColumn.HeaderTemplate>
+                                        <DataTemplate><TextBlock Text="{Binding [ColOldFolder], Source={x:Static loc:Loc.Instance}}"/></DataTemplate>
+                                    </DataGridTextColumn.HeaderTemplate>
+                                </DataGridTextColumn>
+                                <DataGridTextColumn Binding="{Binding NewFolderName}" IsReadOnly="True" Width="1.2*">
+                                    <DataGridTextColumn.HeaderTemplate>
+                                        <DataTemplate><TextBlock Text="{Binding [ColNewFolder], Source={x:Static loc:Loc.Instance}}"/></DataTemplate>
+                                    </DataGridTextColumn.HeaderTemplate>
+                                </DataGridTextColumn>
+                                <DataGridTextColumn Binding="{Binding ExcelName}" IsReadOnly="True" Width="1.4*">
+                                    <DataGridTextColumn.HeaderTemplate>
+                                        <DataTemplate><TextBlock Text="{Binding [ColExcel], Source={x:Static loc:Loc.Instance}}"/></DataTemplate>
+                                    </DataGridTextColumn.HeaderTemplate>
+                                </DataGridTextColumn>
+                                <DataGridTextColumn Binding="{Binding OldPhotoCount}" IsReadOnly="True" Width="76">
+                                    <DataGridTextColumn.HeaderTemplate>
+                                        <DataTemplate><TextBlock Text="{Binding [ColOldPhotos], Source={x:Static loc:Loc.Instance}}"/></DataTemplate>
+                                    </DataGridTextColumn.HeaderTemplate>
+                                </DataGridTextColumn>
+                                <DataGridTextColumn Binding="{Binding NewPhotoCount}" IsReadOnly="True" Width="76">
+                                    <DataGridTextColumn.HeaderTemplate>
+                                        <DataTemplate><TextBlock Text="{Binding [ColNewPhotos], Source={x:Static loc:Loc.Instance}}"/></DataTemplate>
+                                    </DataGridTextColumn.HeaderTemplate>
+                                </DataGridTextColumn>
+                                <DataGridTemplateColumn Width="110">
+                                    <DataGridTemplateColumn.HeaderTemplate>
+                                        <DataTemplate><TextBlock Text="{Binding [ColAction], Source={x:Static loc:Loc.Instance}}"/></DataTemplate>
+                                    </DataGridTemplateColumn.HeaderTemplate>
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <Button Content="{Binding [Browse], Source={x:Static loc:Loc.Instance}}"
+                                                    Command="{Binding DataContext.ChangeFacilityPairCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                    CommandParameter="{Binding}"
+                                                    Style="{StaticResource SecondaryButton}" Padding="8,3" FontSize="11"/>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- ==================== STEP 1: INSPECTION METADATA ==================== -->
+            <Grid Grid.Row="1" Visibility="{Binding CurrentStep, Converter={StaticResource StepVis}, ConverterParameter=1}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <StackPanel Grid.Row="0" Margin="0,0,0,14">
+                    <TextBlock Text="{Binding [Step2Header], Source={x:Static loc:Loc.Instance}}" FontSize="22" FontWeight="Bold"/>
+                    <TextBlock Text="{Binding [Step2Desc], Source={x:Static loc:Loc.Instance}}" Foreground="{StaticResource TextSecondary}" FontSize="13" Margin="0,4,0,0"/>
+                </StackPanel>
+
+                <Grid Grid.Row="1">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="290"/>
+                        <ColumnDefinition Width="16"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Left: Facility List -->
+                    <Border Grid.Column="0" Style="{StaticResource CardBorder}">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Top" Text="{Binding [FacilityList], Source={x:Static loc:Loc.Instance}}"
+                                       FontSize="14" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                            <ListBox ItemsSource="{Binding Facilities}" SelectedItem="{Binding SelectedMetadataFacility}"
+                                     Background="Transparent" BorderThickness="0">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Padding="8,7" CornerRadius="7" Margin="0,2" Background="#16213A">
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding OldFolderName}" Foreground="{StaticResource TextPrimary}" FontWeight="SemiBold" FontSize="12.5"/>
+                                                <TextBlock Text="{Binding Metadata.FormattedReiwaDate}" Foreground="{StaticResource AccentCyan}" FontSize="11" Margin="0,2,0,0"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </DockPanel>
+                    </Border>
+
+                    <!-- Right: Metadata Editor -->
+                    <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto">
+                        <StackPanel DataContext="{Binding SelectedMetadataFacility}">
+                            <!-- Auto-extracted card -->
+                            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+                                <StackPanel>
+                                    <Border Background="#1E293B" CornerRadius="5" Padding="8,3" HorizontalAlignment="Left" Margin="0,0,0,12">
+                                        <TextBlock Text="{Binding [AutoExtractedBadge], Source={x:Static loc:Loc.Instance}}"
+                                                   Foreground="#94A3B8" FontSize="10.5" FontWeight="Bold"/>
+                                    </Border>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="14"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="Auto"/>
+                                        </Grid.RowDefinitions>
+
+                                        <StackPanel Grid.Row="0" Grid.Column="0" Margin="0,0,0,10">
+                                            <TextBlock Text="{Binding [FieldBureau], Source={x:Static loc:Loc.Instance}}" Foreground="{StaticResource TextSecondary}" FontSize="12" Margin="0,0,0,4"/>
+                                            <TextBox Text="{Binding Metadata.Bureau, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBox}"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Row="0" Grid.Column="2" Margin="0,0,0,10">
+                                            <TextBlock Text="{Binding [FieldOffice], Source={x:Static loc:Loc.Instance}}" Foreground="{StaticResource TextSecondary}" FontSize="12" Margin="0,0,0,4"/>
+                                            <TextBox Text="{Binding Metadata.Office, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBox}"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Row="1" Grid.Column="0">
+                                            <TextBlock Text="{Binding [FieldType], Source={x:Static loc:Loc.Instance}}" Foreground="{StaticResource TextSecondary}" FontSize="12" Margin="0,0,0,4"/>
+                                            <TextBox Text="{Binding Metadata.InspectionType, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBox}"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Row="1" Grid.Column="2">
+                                            <TextBlock Text="{Binding [FieldMethod], Source={x:Static loc:Loc.Instance}}" Foreground="{StaticResource TextSecondary}" FontSize="12" Margin="0,0,0,4"/>
+                                            <TextBox Text="{Binding Metadata.InspectionMethod, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBox}"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- User Input Card -->
+                            <Border Style="{StaticResource CardBorder}" BorderBrush="#38BDF8">
+                                <StackPanel>
+                                    <DockPanel Margin="0,0,0,12">
+                                        <Button DockPanel.Dock="Right"
+                                                Content="{Binding [UseExifBtn], Source={x:Static loc:Loc.Instance}}"
+                                                Command="{Binding DataContext.UseExifDateTimeCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                Style="{StaticResource SecondaryButton}" Padding="10,5" FontSize="11.5"/>
+                                        <Border Background="#13334C" CornerRadius="5" Padding="8,4" HorizontalAlignment="Left">
+                                            <TextBlock Text="{Binding [UserInputBadge], Source={x:Static loc:Loc.Instance}}"
+                                                       Foreground="#38BDF8" FontSize="10.5" FontWeight="Bold"/>
+                                        </Border>
+                                    </DockPanel>
+
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="14"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="14"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="{Binding [FieldDate], Source={x:Static loc:Loc.Instance}}" Foreground="{StaticResource TextSecondary}" FontSize="12" Margin="0,0,0,4"/>
+                                            <TextBox Text="{Binding Metadata.InspectionDate, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBox}" ToolTip="YYYY-MM-DD"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2">
+                                            <TextBlock Text="{Binding [FieldStartTime], Source={x:Static loc:Loc.Instance}}" Foreground="{StaticResource TextSecondary}" FontSize="12" Margin="0,0,0,4"/>
+                                            <TextBox Text="{Binding Metadata.StartTime, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBox}" ToolTip="HH:MM"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="4">
+                                            <TextBlock Text="{Binding [FieldEndTime], Source={x:Static loc:Loc.Instance}}" Foreground="{StaticResource TextSecondary}" FontSize="12" Margin="0,0,0,4"/>
+                                            <TextBox Text="{Binding Metadata.EndTime, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBox}" ToolTip="HH:MM"/>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <StackPanel Margin="0,12,0,14">
+                                        <TextBlock Text="{Binding [FieldInspectors], Source={x:Static loc:Loc.Instance}}" Foreground="{StaticResource TextSecondary}" FontSize="12" Margin="0,0,0,4"/>
+                                        <TextBox Text="{Binding Metadata.Inspectors, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBox}"/>
+                                    </StackPanel>
+
+                                    <!-- Live Japanese Format Preview -->
+                                    <Border Background="#0F172A" CornerRadius="8" Padding="12" Margin="0,0,0,14">
+                                        <StackPanel>
+                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                                <TextBlock Text="{Binding [PreviewReiwa], Source={x:Static loc:Loc.Instance}}" Foreground="{StaticResource TextMuted}" FontSize="12" Margin="0,0,8,0"/>
+                                                <TextBlock Text="{Binding Metadata.FormattedReiwaDate}" Foreground="{StaticResource AccentSuccess}" FontWeight="Bold" FontSize="13" Margin="0,0,16,0"/>
+                                                <TextBlock Text="{Binding Metadata.FormattedTimeRange}" Foreground="{StaticResource AccentCyan}" FontWeight="SemiBold" FontSize="13"/>
+                                            </StackPanel>
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="{Binding [PreviewForm7], Source={x:Static loc:Loc.Instance}}" Foreground="{StaticResource TextMuted}" FontSize="12" Margin="0,0,8,0"/>
+                                                <TextBlock Text="{Binding Metadata.FormattedShortJpDate}" Foreground="#F59E0B" FontWeight="Bold" FontSize="13"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Button Content="{Binding [ApplyAllBtn], Source={x:Static loc:Loc.Instance}}"
+                                            Command="{Binding DataContext.ApplyMetadataToAllCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                            Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left"/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+            </Grid>
+
+            <!-- ==================== STEP 2: AI PHOTO MATCHING ==================== -->
+            <Grid Grid.Row="1" Visibility="{Binding CurrentStep, Converter={StaticResource StepVis}, ConverterParameter=2}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <StackPanel Grid.Row="0" Margin="0,0,0,14">
+                    <TextBlock Text="{Binding [Step3Header], Source={x:Static loc:Loc.Instance}}" FontSize="22" FontWeight="Bold"/>
+                    <TextBlock Text="{Binding [Step3Desc], Source={x:Static loc:Loc.Instance}}" Foreground="{StaticResource TextSecondary}" FontSize="13" Margin="0,4,0,0"/>
+                </StackPanel>
+
+                <Border Grid.Row="1" Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,12">
+                            <Button DockPanel.Dock="Right" Content="{Binding [RefreshEnv], Source={x:Static loc:Loc.Instance}}"
+                                    Command="{Binding CheckEnvCommand}" Style="{StaticResource SecondaryButton}" Padding="10,5"/>
+                            <StackPanel>
+                                <TextBlock Text="{Binding [ModelStatusTitle], Source={x:Static loc:Loc.Instance}}" FontSize="14" FontWeight="SemiBold"/>
+                                <TextBlock Text="{Binding EnvInfo.SummaryBadge}" Foreground="{StaticResource AccentCyan}" FontSize="13" FontWeight="Bold" Margin="0,3,0,0"/>
+                                <TextBlock Text="{Binding EnvInfo.ModelDir}" Foreground="{StaticResource TextMuted}" FontSize="11.5" Margin="0,2,0,0"/>
+                            </StackPanel>
+                        </DockPanel>
+
+                        <Grid Margin="0,6,0,14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="24"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding HighThreshold, StringFormat={}{0:P0}}" Foreground="{StaticResource AccentSuccess}" FontWeight="Bold"/>
+                                    <TextBlock Text="{Binding [HighThreshold], Source={x:Static loc:Loc.Instance}}" Foreground="{StaticResource TextSecondary}" FontSize="12"/>
+                                </DockPanel>
+                                <Slider Minimum="0.40" Maximum="0.95" TickFrequency="0.05" IsSnapToTickEnabled="True" Value="{Binding HighThreshold}" Margin="0,4,0,0"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding LowThreshold, StringFormat={}{0:P0}}" Foreground="{StaticResource AccentWarning}" FontWeight="Bold"/>
+                                    <TextBlock Text="{Binding [LowThreshold], Source={x:Static loc:Loc.Instance}}" Foreground="{StaticResource TextSecondary}" FontSize="12"/>
+                                </DockPanel>
+                                <Slider Minimum="0.20" Maximum="0.80" TickFrequency="0.05" IsSnapToTickEnabled="True" Value="{Binding LowThreshold}" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </Grid>
+
+                        <Button Content="{Binding [RunMatchingBtn], Source={x:Static loc:Loc.Instance}}"
+                                Command="{Binding RunMatchingCommand}" Style="{StaticResource PrimaryButton}"
+                                Padding="24,11" FontSize="14" HorizontalAlignment="Left"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- Live Activity Log -->
+                <Border Grid.Row="2" Style="{StaticResource CardBorder}">
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Top" Text="{Binding [LiveLogHeader], Source={x:Static loc:Loc.Instance}}" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                        <ListBox ItemsSource="{Binding Logs}" Background="#0B1120" BorderThickness="0" Foreground="{StaticResource TextSecondary}" FontFamily="Consolas, Meiryo" FontSize="12">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="{Binding Timestamp}" Foreground="#64748B" Margin="0,0,8,0"/>
+                                        <TextBlock Text="{Binding Message}" Foreground="#E2E8F0"/>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </DockPanel>
+                </Border>
+            </Grid>
+
+            <!-- ==================== STEP 3: VISUAL REVIEW & MANUAL RESOLUTION ==================== -->
+            <Grid Grid.Row="1" Visibility="{Binding CurrentStep, Converter={StaticResource StepVis}, ConverterParameter=3}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <StackPanel Grid.Row="0" Margin="0,0,0,10">
+                    <TextBlock Text="{Binding [Step4Header], Source={x:Static loc:Loc.Instance}}" FontSize="22" FontWeight="Bold"/>
+                    <TextBlock Text="{Binding [Step4Desc], Source={x:Static loc:Loc.Instance}}" Foreground="{StaticResource TextSecondary}" FontSize="13" Margin="0,3,0,0"/>
+                </StackPanel>
+
+                <!-- Facility Selector & Filter Bar -->
+                <DockPanel Grid.Row="1" Margin="0,0,0,12">
+                    <ComboBox DockPanel.Dock="Left" Width="280" Margin="0,0,14,0"
+                              ItemsSource="{Binding Facilities}"
+                              SelectedItem="{Binding SelectedReviewFacility}"
+                              DisplayMemberPath="OldFolderName"
+                              FontSize="13" Padding="8,6"/>
+
+                    <StackPanel Orientation="Horizontal">
+                        <Button Content="{Binding [FilterAll], Source={x:Static loc:Loc.Instance}}"
+                                Command="{Binding SetReviewFilterCommand}" CommandParameter="all"
+                                Style="{StaticResource SecondaryButton}" Padding="12,6" Margin="0,0,6,0"/>
+                        <Button Content="{Binding [FilterReview], Source={x:Static loc:Loc.Instance}}"
+                                Command="{Binding SetReviewFilterCommand}" CommandParameter="review"
+                                Style="{StaticResource SecondaryButton}" Padding="12,6" Margin="0,0,6,0"/>
+                        <Button Content="{Binding [Filter61], Source={x:Static loc:Loc.Instance}}"
+                                Command="{Binding SetReviewFilterCommand}" CommandParameter="6-1"
+                                Style="{StaticResource SecondaryButton}" Padding="12,6" Margin="0,0,6,0"/>
+                        <Button Content="{Binding [Filter62], Source={x:Static loc:Loc.Instance}}"
+                                Command="{Binding SetReviewFilterCommand}" CommandParameter="6-2"
+                                Style="{StaticResource SecondaryButton}" Padding="12,6"/>
+                    </StackPanel>
+                </DockPanel>
+
+                <!-- Split Master-Detail Review Area -->
+                <Grid Grid.Row="2">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="330"/>
+                        <ColumnDefinition Width="14"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Left: Target Photo Slots -->
+                    <Border Grid.Column="0" Style="{StaticResource CardBorder}" Padding="8">
+                        <ListBox ItemsSource="{Binding FilteredMatches}" SelectedItem="{Binding SelectedMatchItem}"
+                                 Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                            <ListBox.ItemContainerStyle>
+                                <Style TargetType="ListBoxItem">
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                    <Setter Property="Margin" Value="0,2"/>
+                                    <Setter Property="Padding" Value="0"/>
+                                    <Setter Property="Template">
+                                        <Setter.Value>
+                                            <ControlTemplate TargetType="ListBoxItem">
+                                                <Border x:Name="bd" Background="#16213A" BorderBrush="#24324A" BorderThickness="1" CornerRadius="8" Padding="9,7" Cursor="Hand">
+                                                    <ContentPresenter/>
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsSelected" Value="True">
+                                                        <Setter TargetName="bd" Property="Background" Value="#1E3A5F"/>
+                                                        <Setter TargetName="bd" Property="BorderBrush" Value="#38BDF8"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Setter.Value>
+                                    </Setter>
+                                </Style>
+                            </ListBox.ItemContainerStyle>
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="Auto"/>
+                                        </Grid.RowDefinitions>
+                                        <DockPanel Grid.Row="0">
+                                            <Border DockPanel.Dock="Right" CornerRadius="4" Padding="6,2"
+                                                    Background="{Binding Status, Converter={StaticResource StatusBrush}}">
+                                                <TextBlock Text="{Binding ScorePercent}" Foreground="White" FontSize="10.5" FontWeight="Bold"/>
+                                            </Border>
+                                            <Border DockPanel.Dock="Left" Background="#0F172A" CornerRadius="4" Padding="5,1" Margin="0,0,6,0">
+                                                <TextBlock Text="{Binding CategoryBadge}" Foreground="#38BDF8" FontSize="10" FontWeight="Bold"/>
+                                            </Border>
+                                            <TextBlock Text="{Binding OldFilename}" Foreground="{StaticResource TextPrimary}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                        </DockPanel>
+                                        <TextBlock Grid.Row="1" Text="{Binding MatchedNewFilename, StringFormat=→ {0}}"
+                                                   Foreground="{StaticResource TextSecondary}" FontSize="11" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </Border>
+
+                    <!-- Right: Side-by-Side Comparison + Top-5 Candidates -->
+                    <Border Grid.Column="2" Style="{StaticResource CardBorder}" DataContext="{Binding SelectedMatchItem}">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="150"/>
+                            </Grid.RowDefinitions>
+
+                            <!-- Header + Action Buttons -->
+                            <DockPanel Grid.Row="0" Margin="0,0,0,10">
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                    <Button Content="{Binding [BrowseAllPhotosBtn], Source={x:Static loc:Loc.Instance}}"
+                                            Command="{Binding DataContext.BrowseAllNewPhotosCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                            Style="{StaticResource PrimaryButton}" Padding="12,6" Margin="0,0,8,0"/>
+                                    <Button Content="{Binding [KeepOldBtn], Source={x:Static loc:Loc.Instance}}"
+                                            Command="{Binding DataContext.ToggleSkipMatchCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                            Style="{StaticResource SecondaryButton}" Padding="12,6"/>
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Border Background="{Binding Status, Converter={StaticResource StatusBrush}}" CornerRadius="5" Padding="8,3" Margin="0,0,10,0">
+                                        <TextBlock Text="{Binding Status, Converter={StaticResource StatusText}}" Foreground="White" FontSize="11.5" FontWeight="Bold"/>
+                                    </Border>
+                                    <TextBlock Text="{Binding OldFilename}" FontSize="15" FontWeight="Bold" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </DockPanel>
+
+                            <!-- Side-by-Side Image Compare -->
+                            <Grid Grid.Row="1">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="12"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+
+                                <!-- Old Photo -->
+                                <Border Grid.Column="0" Background="#0B1120" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="8">
+                                    <DockPanel>
+                                        <TextBlock DockPanel.Dock="Top" Text="{Binding [OldRefLabel], Source={x:Static loc:Loc.Instance}}"
+                                                   Foreground="{StaticResource TextMuted}" FontSize="10.5" FontWeight="Bold" Margin="0,0,0,6"/>
+                                        <Image Source="{Binding OldPath, Converter={StaticResource ThumbConv}, ConverterParameter=600}" Stretch="Uniform"/>
+                                    </DockPanel>
+                                </Border>
+
+                                <!-- New Matched Photo -->
+                                <Border Grid.Column="2" Background="#0B1120" BorderBrush="{StaticResource AccentCyan}" BorderThickness="1.5" CornerRadius="10" Padding="8">
+                                    <DockPanel>
+                                        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                                            <TextBlock DockPanel.Dock="Right" Text="{Binding ScorePercent}" Foreground="{StaticResource AccentSuccess}" FontSize="12" FontWeight="Bold"/>
+                                            <TextBlock Text="{Binding [NewMatchLabel], Source={x:Static loc:Loc.Instance}}"
+                                                       Foreground="{StaticResource AccentCyan}" FontSize="10.5" FontWeight="Bold"/>
+                                        </DockPanel>
+                                        <TextBlock DockPanel.Dock="Bottom" Text="{Binding MatchedNewFilename}" Foreground="{StaticResource TextSecondary}"
+                                                   FontSize="11.5" HorizontalAlignment="Center" Margin="0,4,0,0"/>
+                                        <Image Source="{Binding MatchedNewPath, Converter={StaticResource ThumbConv}, ConverterParameter=600}" Stretch="Uniform"/>
+                                    </DockPanel>
+                                </Border>
+                            </Grid>
+
+                            <!-- Top-5 AI Suggestions Strip -->
+                            <TextBlock Grid.Row="2" Text="{Binding [TopCandidatesLabel], Source={x:Static loc:Loc.Instance}}"
+                                       Foreground="{StaticResource TextSecondary}" FontSize="12" FontWeight="SemiBold" Margin="0,12,0,6"/>
+                            <ScrollViewer Grid.Row="3" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                                <ItemsControl ItemsSource="{Binding Candidates}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <StackPanel Orientation="Horizontal"/>
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Command="{Binding DataContext.AssignCandidateCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                    CommandParameter="{Binding}" Cursor="Hand" Margin="0,0,10,0" Padding="0" Background="Transparent" BorderThickness="0">
+                                                <Border Background="#16213A" BorderBrush="#24324A" BorderThickness="1" CornerRadius="8" Padding="6" Width="148">
+                                                    <StackPanel>
+                                                        <Border Background="#0B1120" CornerRadius="5" Height="90" ClipToBounds="True">
+                                                            <Image Source="{Binding NewPath, Converter={StaticResource ThumbConv}, ConverterParameter=200}" Stretch="Uniform"/>
+                                                        </Border>
+                                                        <DockPanel Margin="0,5,0,0">
+                                                            <TextBlock DockPanel.Dock="Right" Text="{Binding ScorePercent}" Foreground="#38BDF8" FontSize="10.5" FontWeight="Bold"/>
+                                                            <TextBlock Text="{Binding NewFilename}" Foreground="#E2E8F0" FontSize="10.5" TextTrimming="CharacterEllipsis"/>
+                                                        </DockPanel>
+                                                    </StackPanel>
+                                                </Border>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </Grid>
+                    </Border>
+                </Grid>
+            </Grid>
+
+            <!-- ==================== STEP 4: GENERATE & EXCEL UPDATE ==================== -->
+            <Grid Grid.Row="1" Visibility="{Binding CurrentStep, Converter={StaticResource StepVis}, ConverterParameter=4}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <StackPanel Grid.Row="0" Margin="0,0,0,14">
+                    <TextBlock Text="{Binding [Step5Header], Source={x:Static loc:Loc.Instance}}" FontSize="22" FontWeight="Bold"/>
+                    <TextBlock Text="{Binding [Step5Desc], Source={x:Static loc:Loc.Instance}}" Foreground="{StaticResource TextSecondary}" FontSize="13" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+
+                <Border Grid.Row="1" Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+                    <StackPanel>
+                        <TextBlock Text="{Binding [OutFolderLabel], Source={x:Static loc:Loc.Instance}}" Foreground="{StaticResource TextSecondary}" FontSize="12" Margin="0,0,0,4"/>
+                        <TextBlock Text="{Binding OutputRootFolder}" Foreground="{StaticResource AccentSuccess}" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,12"/>
+
+                        <TextBlock Text="{Binding [ExcelEngineLabel], Source={x:Static loc:Loc.Instance}}" Foreground="{StaticResource TextSecondary}" FontSize="12" Margin="0,0,0,4"/>
+                        <ComboBox SelectedValuePath="Tag" SelectedValue="{Binding SelectedExcelEngine}" Width="460" HorizontalAlignment="Left" Margin="0,0,0,14" Padding="8,6">
+                            <ComboBoxItem Tag="auto" Content="{Binding [EngineAuto], Source={x:Static loc:Loc.Instance}}"/>
+                            <ComboBoxItem Tag="com" Content="{Binding [EngineCom], Source={x:Static loc:Loc.Instance}}"/>
+                            <ComboBoxItem Tag="openpyxl" Content="{Binding [EngineOpenpyxl], Source={x:Static loc:Loc.Instance}}"/>
+                        </ComboBox>
+
+                        <StackPanel Orientation="Horizontal">
+                            <Button Content="{Binding [StartGenerateBtn], Source={x:Static loc:Loc.Instance}}"
+                                    Command="{Binding RunGenerateCommand}" Style="{StaticResource SuccessButton}"
+                                    Padding="24,11" FontSize="14" Margin="0,0,12,0"/>
+                            <Button Content="{Binding [OpenOutputBtn], Source={x:Static loc:Loc.Instance}}"
+                                    Command="{Binding OpenOutputFolderCommand}" Style="{StaticResource SecondaryButton}"
+                                    Visibility="{Binding HasGeneratedOutput, Converter={StaticResource BoolToVis}}"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- Summary Card -->
+                <Border Grid.Row="2" Style="{StaticResource CardBorder}" BorderBrush="{StaticResource AccentSuccess}" Margin="0,0,0,14"
+                        Visibility="{Binding HasGeneratedOutput, Converter={StaticResource BoolToVis}}">
+                    <StackPanel>
+                        <TextBlock Text="{Binding [SummaryTitle], Source={x:Static loc:Loc.Instance}}" Foreground="{StaticResource AccentSuccess}" FontSize="14" FontWeight="Bold" Margin="0,0,0,6"/>
+                        <TextBlock Text="{Binding GenerationSummaryText}" Foreground="{StaticResource TextPrimary}" FontSize="13" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- Live Log -->
+                <Border Grid.Row="3" Style="{StaticResource CardBorder}">
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Top" Text="{Binding [LiveLogHeader], Source={x:Static loc:Loc.Instance}}" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                        <ListBox ItemsSource="{Binding Logs}" Background="#0B1120" BorderThickness="0" FontFamily="Consolas, Meiryo" FontSize="12">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="{Binding Timestamp}" Foreground="#64748B" Margin="0,0,8,0"/>
+                                        <TextBlock Text="{Binding Message}" Foreground="#E2E8F0"/>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </DockPanel>
+                </Border>
+            </Grid>
+
+            <!-- ==================== FOOTER NAVIGATION BAR ==================== -->
+            <DockPanel Grid.Row="2" Margin="0,16,0,0">
+                <Button DockPanel.Dock="Left" Content="{Binding [PrevStep], Source={x:Static loc:Loc.Instance}}"
+                        Command="{Binding PrevStepCommand}" Style="{StaticResource SecondaryButton}" Width="120"/>
+                <Button DockPanel.Dock="Right" Content="{Binding [NextStep], Source={x:Static loc:Loc.Instance}}"
+                        Command="{Binding NextStepCommand}" Style="{StaticResource PrimaryButton}" Width="130"/>
+                <TextBlock/>
+            </DockPanel>
+        </Grid>
+    </Grid>
+</Window>

@@ -1,0 +1,213 @@
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Text.Json;
+
+namespace WinterFrames.App.Services;
+
+public sealed class PythonBridgeService
+{
+    public string RepoRoot { get; }
+    public string WorkerScriptPath { get; }
+    public string DefaultModelDir { get; }
+
+    public PythonBridgeService()
+    {
+        RepoRoot = FindRepoRoot();
+        WorkerScriptPath = Path.Combine(RepoRoot, "python", "worker.py");
+        DefaultModelDir = Path.Combine(RepoRoot, "models", "dinov2-large-reg");
+    }
+
+    private static string FindRepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        for (int i = 0; i < 6 && dir != null; i++)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "python", "worker.py")))
+                return dir.FullName;
+            dir = dir.Parent;
+        }
+        return AppContext.BaseDirectory;
+    }
+
+    public string? FindPythonExecutable()
+    {
+        var candidates = new[]
+        {
+            Path.Combine(RepoRoot, ".venv", "Scripts", "python.exe"),
+            Path.Combine(RepoRoot, "venv", "Scripts", "python.exe"),
+            Path.Combine(RepoRoot, ".venv", "bin", "python"),
+            "python",
+            "py"
+        };
+
+        foreach (var cand in candidates)
+        {
+            if (Path.IsPathRooted(cand))
+            {
+                if (File.Exists(cand)) return cand;
+            }
+            else
+            {
+                try
+                {
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = cand,
+                        Arguments = "--version",
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                    };
+                    using var p = Process.Start(psi);
+                    if (p != null && p.WaitForExit(3000) && p.ExitCode == 0)
+                        return cand;
+                }
+                catch
+                {
+                    // try next
+                }
+            }
+        }
+        return null;
+    }
+
+    public async Task<JsonElement> RunCommandAsync(
+        string command,
+        object? requestPayload,
+        Action<int, string>? onProgress = null,
+        Action<string, string>? onLog = null,
+        string? extraArgs = null,
+        CancellationToken ct = default)
+    {
+        var pythonExe = FindPythonExecutable()
+            ?? throw new InvalidOperationException("Python was not found. Please install Python 3.10+ or run setup_python.bat.");
+
+        if (!File.Exists(WorkerScriptPath))
+            throw new FileNotFoundException($"Python worker script not found at: {WorkerScriptPath}");
+
+        string? tempReqFile = null;
+        try
+        {
+            var sbArgs = new StringBuilder();
+            sbArgs.Append($"-u \"{WorkerScriptPath}\" {command}");
+
+            if (requestPayload != null)
+            {
+                tempReqFile = Path.Combine(Path.GetTempPath(), $"wf_req_{Guid.NewGuid():N}.json");
+                var json = JsonSerializer.Serialize(requestPayload, new JsonSerializerOptions
+                {
+                    WriteIndented = false,
+                });
+                await File.WriteAllTextAsync(tempReqFile, json, new UTF8Encoding(false), ct);
+                sbArgs.Append($" --request \"{tempReqFile}\"");
+            }
+
+            if (!string.IsNullOrWhiteSpace(extraArgs))
+                sbArgs.Append($" {extraArgs}");
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = pythonExe,
+                Arguments = sbArgs.ToString(),
+                WorkingDirectory = Path.GetDirectoryName(WorkerScriptPath) ?? RepoRoot,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            psi.Environment["PYTHONUTF8"] = "1";
+            psi.Environment["PYTHONIOENCODING"] = "utf-8";
+
+            using var proc = new Process { StartInfo = psi };
+            proc.Start();
+
+            JsonElement? resultData = null;
+            string? errorMessage = null;
+            var stderrLines = new List<string>();
+
+            var stderrTask = Task.Run(async () =>
+            {
+                while (!proc.StandardError.EndOfStream)
+                {
+                    var line = await proc.StandardError.ReadLineAsync(ct);
+                    if (!string.IsNullOrWhiteSpace(line))
+                        stderrLines.Add(line);
+                }
+            }, ct);
+
+            while (!proc.StandardOutput.EndOfStream)
+            {
+                var line = await proc.StandardOutput.ReadLineAsync(ct);
+                if (string.IsNullOrWhiteSpace(line)) continue;
+
+                if (!line.TrimStart().StartsWith("{"))
+                {
+                    onLog?.Invoke("info", line);
+                    continue;
+                }
+
+                try
+                {
+                    using var doc = JsonDocument.Parse(line);
+                    var root = doc.RootElement;
+                    var type = root.TryGetProperty("type", out var tProp) ? tProp.GetString() : "";
+
+                    if (type == "progress")
+                    {
+                        int pct = root.TryGetProperty("percent", out var pProp) ? pProp.GetInt32() : 0;
+                        string msg = root.TryGetProperty("message", out var mProp) ? (mProp.GetString() ?? "") : "";
+                        onProgress?.Invoke(pct, msg);
+                    }
+                    else if (type == "log")
+                    {
+                        string lvl = root.TryGetProperty("level", out var lProp) ? (lProp.GetString() ?? "info") : "info";
+                        string msg = root.TryGetProperty("message", out var mProp) ? (mProp.GetString() ?? "") : "";
+                        onLog?.Invoke(lvl, msg);
+                    }
+                    else if (type == "result" && root.TryGetProperty("data", out var dProp))
+                    {
+                        resultData = dProp.Clone();
+                    }
+                    else if (type == "error")
+                    {
+                        errorMessage = root.TryGetProperty("message", out var eProp) ? eProp.GetString() : "Unknown Python error";
+                        if (root.TryGetProperty("traceback", out var tbProp))
+                            onLog?.Invoke("error", tbProp.GetString() ?? "");
+                    }
+                }
+                catch
+                {
+                    onLog?.Invoke("info", line);
+                }
+            }
+
+            await stderrTask;
+            await proc.WaitForExitAsync(ct);
+
+            if (errorMessage != null)
+                throw new InvalidOperationException(errorMessage);
+
+            if (proc.ExitCode != 0)
+            {
+                var err = stderrLines.Count > 0 ? string.Join("\n", stderrLines.TakeLast(10)) : $"Exit code {proc.ExitCode}";
+                throw new InvalidOperationException($"Python worker failed: {err}");
+            }
+
+            if (resultData is null)
+                throw new InvalidOperationException("Python worker did not return a result payload.");
+
+            return resultData.Value;
+        }
+        finally
+        {
+            if (tempReqFile != null && File.Exists(tempReqFile))
+            {
+                try { File.Delete(tempReqFile); } catch { }
+            }
+        }
+    }
+}

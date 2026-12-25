@@ -1,0 +1,27 @@
+# .NET / C# Build Outputs
+bin/
+obj/
+dist/
+*.user
+*.suo
+.vs/
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Large offline ML weights (keep README.md tracked)
+models/**/*.safetensors
+models/**/*.bin
+models/**/*.pt
+models/**/*.pth
+models/**/*.onnx
+
+# Temp / Generated Test Outputs
+Generated_Report_*/
+*.tmp
+~$*.xlsm
+~$*.xlsx
