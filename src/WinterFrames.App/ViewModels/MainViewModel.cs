@@ -244,7 +244,7 @@ public sealed class MainViewModel : ViewModelBase
 
     private void AddLog(string level, string message)
     {
-        Application.Current?.Dispatcher.Invoke(() =>
+        Application.Current?.Dispatcher.BeginInvoke(() =>
         {
             Logs.Add(new LogEntry { Level = level, Message = message });
             if (Logs.Count > 500) Logs.RemoveAt(0);
@@ -274,7 +274,8 @@ public sealed class MainViewModel : ViewModelBase
     {
         try
         {
-            var py = _python.FindPythonExecutable();
+            _python.ClearPythonCache();
+            var py = await _python.FindPythonExecutableAsync();
             EnvInfo.PythonPath = py ?? "";
             EnvInfo.PythonOk = py != null;
             EnvInfo.ModelDir = _python.DefaultModelDir;
@@ -334,7 +335,7 @@ public sealed class MainViewModel : ViewModelBase
             var data = await _python.RunCommandAsync(
                 "scan",
                 req,
-                onProgress: (pct, msg) => Application.Current.Dispatcher.Invoke(() =>
+                onProgress: (pct, msg) => Application.Current.Dispatcher.BeginInvoke(() =>
                 {
                     ProgressPercent = pct;
                     ProgressMessage = msg;
@@ -536,7 +537,7 @@ public sealed class MainViewModel : ViewModelBase
             var data = await _python.RunCommandAsync(
                 "match",
                 req,
-                onProgress: (pct, msg) => Application.Current.Dispatcher.Invoke(() =>
+                onProgress: (pct, msg) => Application.Current.Dispatcher.BeginInvoke(() =>
                 {
                     ProgressPercent = pct;
                     ProgressMessage = msg;
