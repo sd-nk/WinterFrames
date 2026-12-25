@@ -26,8 +26,9 @@ Generated_Report_*/
 ~$*.xlsm
 ~$*.xlsx
 
-# Local corporate proxy credentials (never commit!)
+# Local corporate proxy credentials & offline wheels (never commit!)
 proxy.txt
+wheels/
 
 /models
 /models

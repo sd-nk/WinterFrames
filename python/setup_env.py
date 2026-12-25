@@ -93,7 +93,47 @@ def run_pip(args: list[str], env: dict[str, str]) -> int:
     return res.returncode
 
 
+WHEELS_DIR = REPO_ROOT / "wheels"
+
+
 def main() -> int:
+    # Offline mode: if user placed downloaded .whl files in WinterFrames/wheels/, install them offline!
+    if WHEELS_DIR.is_dir():
+        whl_files = sorted(WHEELS_DIR.glob("*.whl"))
+        if whl_files:
+            print(f"\n[Offline Mode] Found {len(whl_files)} wheel(s) in: {WHEELS_DIR}")
+            for w in whl_files:
+                print(f"  - {w.name}")
+            cmd = [
+                sys.executable, "-m", "pip", "install",
+                "--upgrade", "--force-reinstall", "--no-deps",
+            ] + [str(w) for w in whl_files]
+            print("  >", " ".join(cmd))
+            rc = subprocess.run(cmd).returncode
+            if rc != 0:
+                print("[ERROR] Offline wheel installation failed.")
+                return rc
+
+            # Also try installing any missing dependencies from wheels/ if present
+            subprocess.run([
+                sys.executable, "-m", "pip", "install",
+                "--no-index", "--find-links", str(WHEELS_DIR),
+                "-r", str(REQ_FILE),
+            ])
+
+            print("\nVerifying PyTorch & GPU status:")
+            try:
+                import torch  # type: ignore
+                cuda_ok = torch.cuda.is_available()
+                gpu = torch.cuda.get_device_name(0) if cuda_ok else "CPU"
+                print(f"  PyTorch: {torch.__version__} | CUDA: {cuda_ok} | Device: {gpu}")
+            except Exception as exc:
+                print(f"  Verification warning: {exc}")
+            print("\n============================================================")
+            print("  Offline wheel install complete! Run run.bat now.")
+            print("============================================================")
+            return 0
+
     env = load_proxy_env()
 
     print("\n[1/3] Upgrading pip...")
@@ -117,7 +157,7 @@ def main() -> int:
                 env,
             )
         if rc != 0:
-            print("[ERROR] Could not download CUDA PyTorch. Check proxy.txt credentials/host.")
+            print("[ERROR] Could not download CUDA PyTorch. Drop .whl files into WinterFrames\\wheels\\ and re-run setup_python.bat.")
             return rc
     else:
         print("  No NVIDIA GPU detected — installing CPU PyTorch...")
