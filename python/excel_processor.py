@@ -92,9 +92,10 @@ def prepare_excel_image(src_path: str, temp_dir: Path, max_dim: int = 1600) -> s
     """
     Correct EXIF orientation and create a crisp, Excel-friendly JPEG copy in temp_dir
     so the .xlsm file stays fast and compact while original photos remain full-res.
+    Uses a short pure-ASCII filename for maximum Windows Excel COM compatibility.
     """
     src = Path(src_path)
-    out_path = temp_dir / f"excel_{abs(hash(str(src)))}_{src.stem}.jpg"
+    out_path = temp_dir / f"img_{abs(hash(str(src))) & 0xFFFFFFFF:08x}.jpg"
     if out_path.is_file():
         return str(out_path)
     with Image.open(src) as img:
@@ -190,10 +191,10 @@ def _com_fit_rect(
     avail_w = max(10.0, box_w - 2 * pad)
     avail_h = max(10.0, box_h - 2 * pad)
     scale = min(avail_w / max(1.0, img_w), avail_h / max(1.0, img_h))
-    new_w = img_w * scale
-    new_h = img_h * scale
-    new_left = box_left + (box_w - new_w) / 2.0
-    new_top = box_top + (box_h - new_h) / 2.0
+    new_w = max(10.0, img_w * scale)
+    new_h = max(10.0, img_h * scale)
+    new_left = max(0.0, box_left + (box_w - new_w) / 2.0)
+    new_top = max(0.0, box_top + (box_h - new_h) / 2.0)
     return new_left, new_top, new_w, new_h
 
 
@@ -370,23 +371,37 @@ def _com_update_form6_sheet(
         existing = _com_shapes_in_box(ws, slot_left, slot_top, slot_right, slot_bottom)
         if existing:
             ref = existing[0]
-            box_left, box_top, box_w, box_h = float(ref.Left), float(ref.Top), float(ref.Width), float(ref.Height)
+            try:
+                rl, rt, rw, rh = float(ref.Left), float(ref.Top), float(ref.Width), float(ref.Height)
+                if rl >= 0.0 and rt >= 0.0 and rw >= 30.0 and rh >= 30.0:
+                    box_left, box_top, box_w, box_h = rl, rt, rw, rh
+            except Exception:
+                pass
             for shp in existing:
-                shp.Delete()
+                try:
+                    shp.Delete()
+                except Exception:
+                    pass
 
         img_file = prepare_excel_image(photo_lookup[key], temp_dir)
         with Image.open(img_file) as im:
             iw, ih = im.size
         nl, nt, nw, nh = _com_fit_rect(iw, ih, box_left, box_top, box_w, box_h, pad=2.0)
-        ws.Shapes.AddPicture(
-            Filename=os.path.abspath(img_file),
-            LinkToFile=False,
-            SaveWithDocument=True,
-            Left=nl,
-            Top=nt,
-            Width=nw,
-            Height=nh,
-        )
+        try:
+            ws.Shapes.AddPicture(
+                Filename=os.path.abspath(img_file),
+                LinkToFile=False,
+                SaveWithDocument=True,
+                Left=nl,
+                Top=nt,
+                Width=nw,
+                Height=nh,
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                f"AddPicture failed on [{ws.Name}] photo #{key} "
+                f"(L={nl:.1f}, T={nt:.1f}, W={nw:.1f}, H={nh:.1f}, file={img_file}): {exc}"
+            ) from exc
         pasted += 1
         log_cb(f"  [{ws.Name}] Pasted photo #{key} -> {Path(photo_lookup[key]).name}")
 
@@ -523,9 +538,17 @@ def _com_update_form7_sheet(
         cur_box = (cur_left + 4.0, box_top + 4.0, max(30.0, cur_right - cur_left - 8.0), max(30.0, box_h - 8.0))
         if cur_shapes:
             ref_c = cur_shapes[0]
-            cur_box = (float(ref_c.Left), float(ref_c.Top), float(ref_c.Width), float(ref_c.Height))
+            try:
+                rl, rt, rw, rh = float(ref_c.Left), float(ref_c.Top), float(ref_c.Width), float(ref_c.Height)
+                if rl >= 0.0 and rt >= 0.0 and rw >= 30.0 and rh >= 30.0:
+                    cur_box = (rl, rt, rw, rh)
+            except Exception:
+                pass
             for shp in cur_shapes:
-                shp.Left = shp.Left + shift_dx
+                try:
+                    shp.Left = max(0.0, float(shp.Left) + shift_dx)
+                except Exception:
+                    pass
 
         if key in photo_lookup:
             img_file = prepare_excel_image(photo_lookup[key], temp_dir)
@@ -694,10 +717,10 @@ function Fit-Rect {
     $availW = [Math]::Max(10.0, $BoxW - 2.0 * $Pad)
     $availH = [Math]::Max(10.0, $BoxH - 2.0 * $Pad)
     $scale = [Math]::Min($availW / [Math]::Max(1.0, $ImgW), $availH / [Math]::Max(1.0, $ImgH))
-    $nw = $ImgW * $scale
-    $nh = $ImgH * $scale
-    $nl = $BoxL + ($BoxW - $nw) / 2.0
-    $nt = $BoxT + ($BoxH - $nh) / 2.0
+    $nw = [Math]::Max(10.0, $ImgW * $scale)
+    $nh = [Math]::Max(10.0, $ImgH * $scale)
+    $nl = [Math]::Max(0.0, $BoxL + ($BoxW - $nw) / 2.0)
+    $nt = [Math]::Max(0.0, $BoxT + ($BoxH - $nh) / 2.0)
     return @{ L = $nl; T = $nt; W = $nw; H = $nh }
 }
 
@@ -1500,7 +1523,15 @@ def _process_excel_openpyxl(
     temp_dir: Path,
     log_cb: Callable[[str], None],
 ) -> Dict[str, Any]:
+    import mimetypes
     import openpyxl
+    from openpyxl.packaging import manifest as _ox_manifest
+
+    # Fix KeyError: '.mpo' when workbooks contain MPO (Multi-Picture Object JPEG) camera photos
+    for _ext, _mime in ((".mpo", "image/jpeg"), (".jfif", "image/jpeg"), (".webp", "image/webp")):
+        mimetypes.add_type(_mime, _ext)
+        if hasattr(_ox_manifest, "mimetypes"):
+            _ox_manifest.mimetypes.add_type(_mime, _ext)
 
     keep_vba = excel_path.suffix.lower() == ".xlsm"
     wb = openpyxl.load_workbook(excel_path, keep_vba=keep_vba)
@@ -1535,6 +1566,13 @@ def _process_excel_openpyxl(
             log_cb(f"Updating sheet: {sname}")
             stats["photos_pasted"] += _openpyxl_update_form7(ws, lookup_6_2, meta.get("inspection_date", ""), temp_dir, log_cb)
             stats["sheets_updated"].append(sname)
+
+    # Normalize any embedded MPO/JFIF images across all sheets to JPEG so openpyxl save never fails
+    for ws in wb.worksheets:
+        for im in getattr(ws, "_images", []):
+            fmt = str(getattr(im, "format", "") or "").lower()
+            if fmt in ("mpo", "jfif"):
+                im.format = "jpeg"
 
     wb.save(excel_path)
     wb.close()
