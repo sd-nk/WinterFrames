@@ -39,7 +39,7 @@ public sealed class EnvironmentInfo : NotifyBase
     public string GpuName { get => _gpuName; set { SetProperty(ref _gpuName, value); OnPropertyChanged(nameof(SummaryBadge)); } }
     public string Device { get => _device; set { SetProperty(ref _device, value); OnPropertyChanged(nameof(SummaryBadge)); } }
     public string Engine { get => _engine; set { SetProperty(ref _engine, value); OnPropertyChanged(nameof(SummaryBadge)); } }
-    public string Note { get => _note; set => SetProperty(ref _note, value); }
+    public string Note { get => _note; set { SetProperty(ref _note, value); OnPropertyChanged(nameof(SummaryBadge)); } }
     public bool PythonOk { get => _pythonOk; set { SetProperty(ref _pythonOk, value); OnPropertyChanged(nameof(SummaryBadge)); } }
     public string PythonPath { get => _pythonPath; set => SetProperty(ref _pythonPath, value); }
 
@@ -48,6 +48,8 @@ public sealed class EnvironmentInfo : NotifyBase
         get
         {
             if (!PythonOk) return "Python Not Found";
+            if (!string.IsNullOrWhiteSpace(Note) && Note.Contains("No module named", StringComparison.OrdinalIgnoreCase))
+                return "Python Packages Missing — Run setup_python.bat";
             var dev = CudaAvailable && !string.IsNullOrWhiteSpace(GpuName) ? $"GPU: {GpuName}" : Device.ToUpperInvariant();
             return HasWeights ? $"DINOv2-large-reg ({dev})" : $"Fallback Mode ({dev}) — Put model in models\\dinov2-large-reg";
         }

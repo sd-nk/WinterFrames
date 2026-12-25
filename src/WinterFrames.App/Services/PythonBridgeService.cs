@@ -39,7 +39,7 @@ public sealed class PythonBridgeService
         if (!string.IsNullOrWhiteSpace(_cachedPythonExe))
             return _cachedPythonExe;
 
-        var candidates = new[]
+        var candidates = new List<string>
         {
             Path.Combine(RepoRoot, ".venv", "Scripts", "python.exe"),
             Path.Combine(RepoRoot, "venv", "Scripts", "python.exe"),
@@ -48,8 +48,49 @@ public sealed class PythonBridgeService
             "py"
         };
 
-        string? firstWorking = null;
-        foreach (var cand in candidates)
+        // Also check common Conda / user Python locations on Windows
+        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrWhiteSpace(userProfile))
+        {
+            var condaBases = new[]
+            {
+                Path.Combine(userProfile, "miniconda3"),
+                Path.Combine(userProfile, "anaconda3"),
+                Path.Combine(userProfile, "miniforge3"),
+            };
+            foreach (var cb in condaBases)
+            {
+                var basePy = Path.Combine(cb, "python.exe");
+                if (File.Exists(basePy)) candidates.Add(basePy);
+                var envsDir = Path.Combine(cb, "envs");
+                if (Directory.Exists(envsDir))
+                {
+                    foreach (var envDir in Directory.EnumerateDirectories(envsDir))
+                    {
+                        var envPy = Path.Combine(envDir, "python.exe");
+                        if (File.Exists(envPy)) candidates.Add(envPy);
+                    }
+                }
+            }
+        }
+
+        string? bestCandidate = null;
+        int bestScore = -1;
+
+        const string probeScript =
+            "import importlib.util as u; " +
+            "s = 1; " +
+            "s += 10 if (u.find_spec('numpy') and u.find_spec('PIL') and u.find_spec('openpyxl')) else 0; " +
+            "s += 20 if (u.find_spec('torch') and u.find_spec('transformers')) else 0; " +
+            "cuda = 0\n" +
+            "try:\n" +
+            " import torch\n" +
+            " cuda = 100 if torch.cuda.is_available() else 0\n" +
+            "except Exception:\n" +
+            " pass\n" +
+            "print('SCORE:' + str(s + cuda))";
+
+        foreach (var cand in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             if (Path.IsPathRooted(cand) && !File.Exists(cand))
                 continue;
@@ -59,23 +100,26 @@ public sealed class PythonBridgeService
                 var psi = new ProcessStartInfo
                 {
                     FileName = cand,
-                    Arguments = "-c \"import sys; print('OK'); import torch; print('CUDA' if torch.cuda.is_available() else 'CPU')\"",
+                    Arguments = $"-c \"{probeScript.Replace("\"", "\\\"")}\"",
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
                     UseShellExecute = false,
                     CreateNoWindow = true,
                 };
                 using var p = Process.Start(psi);
-                if (p != null && p.WaitForExit(5000))
+                if (p != null && p.WaitForExit(6000))
                 {
                     var stdout = p.StandardOutput.ReadToEnd();
-                    if (stdout.Contains("OK"))
+                    var idx = stdout.IndexOf("SCORE:", StringComparison.Ordinal);
+                    if (idx >= 0)
                     {
-                        firstWorking ??= cand;
-                        if (stdout.Contains("CUDA"))
+                        var numStr = stdout[(idx + 6)..].Trim().Split('\r', '\n', ' ')[0];
+                        if (int.TryParse(numStr, out int score) && score > bestScore)
                         {
-                            _cachedPythonExe = cand;
-                            return cand;
+                            bestScore = score;
+                            bestCandidate = cand;
+                            if (score >= 131) // Has numpy/PIL/openpyxl + torch/transformers + CUDA!
+                                break;
                         }
                     }
                 }
@@ -86,8 +130,8 @@ public sealed class PythonBridgeService
             }
         }
 
-        _cachedPythonExe = firstWorking;
-        return firstWorking;
+        _cachedPythonExe = bestCandidate;
+        return bestCandidate;
     }
 
     public Task<string?> FindPythonExecutableAsync() => Task.Run(FindPythonExecutable);
