@@ -171,20 +171,44 @@ class OfflineDINOv2Embedder:
                     f"Loading offline DINOv2-large-reg on {self.device.upper()}"
                     + (f" ({self.info['gpu_name']})" if self.device == "cuda" else "")
                 )
+            import json
             import torch  # type: ignore
-            from transformers import AutoImageProcessor, AutoModel  # type: ignore
+            from transformers import AutoModel  # type: ignore
 
             self._torch = torch
             os.environ["HF_HUB_OFFLINE"] = "1"
             os.environ["TRANSFORMERS_OFFLINE"] = "1"
 
+            # Read preprocessor_config.json directly (fast, zero torchvision ABI issues!)
+            self._img_size = 224
+            self._mean = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 3, 1, 1)
+            self._std = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(1, 3, 1, 1)
+            pp_cfg_path = Path(model_dir) / "preprocessor_config.json"
+            if pp_cfg_path.is_file():
+                try:
+                    pp_cfg = json.loads(pp_cfg_path.read_text(encoding="utf-8"))
+                    crop = pp_cfg.get("crop_size") or pp_cfg.get("size") or {}
+                    if isinstance(crop, dict):
+                        self._img_size = int(crop.get("height") or crop.get("shortest_edge") or 224)
+                    elif isinstance(crop, int):
+                        self._img_size = crop
+                    if "image_mean" in pp_cfg:
+                        self._mean = np.array(pp_cfg["image_mean"], dtype=np.float32).reshape(1, 3, 1, 1)
+                    if "image_std" in pp_cfg:
+                        self._std = np.array(pp_cfg["image_std"], dtype=np.float32).reshape(1, 3, 1, 1)
+                except Exception:
+                    pass
+
+            # Optionally try AutoImageProcessor, but never fail if torchvision has an ABI mismatch
             try:
+                from transformers import AutoImageProcessor  # type: ignore
                 self.processor = AutoImageProcessor.from_pretrained(
                     model_dir, local_files_only=True
                 )
-            except Exception:
-                # Fallback processor if preprocessor_config.json is missing
+            except Exception as exc:
                 self.processor = None
+                if progress_cb:
+                    progress_cb(f"Using built-in PIL+NumPy DINOv2 preprocessor ({self._img_size}px; skipped AutoImageProcessor: {exc})")
 
             self.model = AutoModel.from_pretrained(model_dir, local_files_only=True)
             self.model.eval()
@@ -203,17 +227,18 @@ class OfflineDINOv2Embedder:
             inputs = self.processor(images=images, return_tensors="pt")
             return {k: v.to(self.device, non_blocking=True) for k, v in inputs.items()}
 
-        # Manual DINOv2 standard preprocessing (224x224, ImageNet normalization)
-        mean = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 3, 1, 1)
-        std = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(1, 3, 1, 1)
+        # Built-in exact DINOv2 preprocessing (zero torchvision dependency!)
+        sz = getattr(self, "_img_size", 224)
+        mean = getattr(self, "_mean", np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 3, 1, 1))
+        std = getattr(self, "_std", np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(1, 3, 1, 1))
         batch_np = []
         for im in images:
-            im_r = im.resize((224, 224), Image.Resampling.BICUBIC)
+            im_r = ImageOps.fit(im, (sz, sz), method=Image.Resampling.BICUBIC)
             a = np.asarray(im_r, dtype=np.float32) / 255.0
             a = np.transpose(a, (2, 0, 1))
             batch_np.append(a)
         arr = (np.stack(batch_np, axis=0) - mean) / std
-        return {"pixel_values": torch.from_numpy(arr).to(self.device)}
+        return {"pixel_values": torch.from_numpy(arr).to(self.device, non_blocking=True)}
 
     def embed_paths(
         self,

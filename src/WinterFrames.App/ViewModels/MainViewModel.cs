@@ -32,6 +32,7 @@ public sealed class MainViewModel : ViewModelBase
     private string _reviewFilter = "all";
     private string _generationSummaryText = "";
     private bool _hasGeneratedOutput;
+    private string _logText = "";
 
     private FacilityItem? _selectedMetadataFacility;
     private FacilityItem? _selectedReviewFacility;
@@ -90,6 +91,7 @@ public sealed class MainViewModel : ViewModelBase
     public string SelectedExcelEngine { get => _selectedExcelEngine; set => SetProperty(ref _selectedExcelEngine, value); }
     public string GenerationSummaryText { get => _generationSummaryText; set => SetProperty(ref _generationSummaryText, value); }
     public bool HasGeneratedOutput { get => _hasGeneratedOutput; set => SetProperty(ref _hasGeneratedOutput, value); }
+    public string LogText { get => _logText; set => SetProperty(ref _logText, value); }
 
     public FacilityItem? SelectedMetadataFacility
     {
@@ -150,6 +152,7 @@ public sealed class MainViewModel : ViewModelBase
     public RelayCommand ToggleSkipMatchCommand { get; }
     public AsyncRelayCommand RunGenerateCommand { get; }
     public RelayCommand OpenOutputFolderCommand { get; }
+    public RelayCommand CopyLogsCommand { get; }
 
     public MainViewModel()
     {
@@ -237,6 +240,15 @@ public sealed class MainViewModel : ViewModelBase
                 });
             }
         });
+        CopyLogsCommand = new RelayCommand(() =>
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(LogText))
+                    Clipboard.SetText(LogText);
+            }
+            catch { }
+        });
 
         // Fire initial hardware / model check
         _ = CheckEnvironmentAsync();
@@ -246,8 +258,10 @@ public sealed class MainViewModel : ViewModelBase
     {
         Application.Current?.Dispatcher.BeginInvoke(() =>
         {
-            Logs.Add(new LogEntry { Level = level, Message = message });
+            var entry = new LogEntry { Level = level, Message = message };
+            Logs.Add(entry);
             if (Logs.Count > 500) Logs.RemoveAt(0);
+            LogText = string.Join(Environment.NewLine, Logs.Select(l => $"[{l.Timestamp}] {l.Message}"));
         });
     }
 

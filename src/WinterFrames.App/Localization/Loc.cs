@@ -100,6 +100,7 @@ public sealed class Loc : INotifyPropertyChanged
         ["RunMatchingBtn"] = "Run AI Photo Matching",
         ["RunningStatus"] = "Processing...",
         ["LiveLogHeader"] = "Live Activity Log",
+        ["CopyLogBtn"] = "Copy Log",
 
         ["Step4Header"] = "Visual Review & Manual Resolution",
         ["Step4Desc"] = "Verify AI matches side-by-side. Click any Top-5 suggestion or open the full photo gallery to reassign any image.",
@@ -198,6 +199,7 @@ public sealed class Loc : INotifyPropertyChanged
         ["RunMatchingBtn"] = "AI写真マッチングを実行",
         ["RunningStatus"] = "処理中...",
         ["LiveLogHeader"] = "実行ログ",
+        ["CopyLogBtn"] = "ログをコピー",
 
         ["Step4Header"] = "マッチング結果の視覚確認・手動修正",
         ["Step4Desc"] = "前年度と今年度の写真を並べて確認できます。AI上位候補をクリックするか、全写真一覧から自由に差し替え可能です。",
