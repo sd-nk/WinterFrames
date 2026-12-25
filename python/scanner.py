@@ -249,16 +249,32 @@ def extract_excel_metadata(excel_path: Optional[Path]) -> Dict[str, Any]:
         sheet_names = list(wb.sheetnames)
         result["sheets_found"] = sheet_names
 
-        # Pick 様式-6-1 first if available, else check first few sheets
+        # Pick 様式-4 (source of truth) or 様式-6-1 first if available
         target_sheets = []
         for s in sheet_names:
             norm = normalize_text(s).replace(" ", "")
-            if "6-1" in norm or "6－1" in s:
+            if "様式-4" in norm or "様式4" in norm:
                 target_sheets.insert(0, s)
+            elif "6-1" in norm or "6－1" in s:
+                target_sheets.append(s)
             elif "6-2" in norm or "7-1" in norm:
                 target_sheets.append(s)
         if not target_sheets and sheet_names:
             target_sheets = sheet_names[:3]
+
+        def _fmt_excel_time(val: Any) -> str:
+            if isinstance(val, (int, float)) and 0.0 <= float(val) < 1.0:
+                total_min = int(round(float(val) * 24 * 60))
+                h, m = divmod(total_min, 60)
+                return f"{h:02d}:{m:02d}"
+            if hasattr(val, "hour") and hasattr(val, "minute"):
+                return f"{val.hour:02d}:{val.minute:02d}"
+            return str(val).strip()
+
+        def _fmt_excel_date(val: Any) -> str:
+            if hasattr(val, "year") and hasattr(val, "month") and hasattr(val, "day"):
+                return f"{val.year:04d}-{val.month:02d}-{val.day:02d}"
+            return str(val).strip()
 
         label_map = {
             "地整": "bureau",
@@ -281,13 +297,14 @@ def extract_excel_metadata(excel_path: Optional[Path]) -> Dict[str, Any]:
                         # Look right for the first non-empty cell
                         for nxt in row[c_idx + 1 : c_idx + 8]:
                             if nxt is not None and str(nxt).strip() != "":
-                                result[label_map[text]] = str(nxt).strip()
+                                key = label_map[text]
+                                result[key] = _fmt_excel_date(nxt) if key == "old_date" else str(nxt).strip()
                                 found_any = True
                                 break
                     elif text == "点検時刻":
-                        # Expect e.g. '16時10分', '～', '17時40分'
-                        vals = [str(x).strip() for x in row[c_idx + 1 : c_idx + 10] if x is not None and str(x).strip() != ""]
-                        time_parts = [v for v in vals if v not in ("～", "~", "-", "−")]
+                        # Expect e.g. 0.46875, '～', 0.4930555... OR '16時10分', '～', '17時40分'
+                        vals = [x for x in row[c_idx + 1 : c_idx + 10] if x is not None and str(x).strip() != ""]
+                        time_parts = [_fmt_excel_time(v) for v in vals if str(v).strip() not in ("～", "~", "-", "−")]
                         if len(time_parts) >= 1:
                             result["old_start_time"] = time_parts[0]
                             found_any = True

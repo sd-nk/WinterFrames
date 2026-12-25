@@ -15,6 +15,7 @@ openpyxl (fallback & cross-platform testing).
 """
 from __future__ import annotations
 
+import datetime
 import io
 import os
 import re
@@ -30,6 +31,26 @@ from PIL import Image, ImageOps
 
 def normalize_text(text: str) -> str:
     return unicodedata.normalize("NFKC", text or "").strip()
+
+
+def parse_date_obj(date_iso: str) -> Optional[datetime.datetime]:
+    """Parse '2026-06-17' -> datetime(2026, 6, 17, 0, 0) for real Excel date cells."""
+    m = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})$", (date_iso or "").strip())
+    if not m:
+        return None
+    return datetime.datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
+def parse_time_fraction(time_hm: str) -> Optional[float]:
+    """Parse '16:10' or '16時10分' -> Excel time serial fraction (0.0 .. <1.0)."""
+    t = normalize_text(time_hm or "")
+    m = re.match(r"^(\d{1,2})[:時](\d{1,2})", t)
+    if not m:
+        return None
+    h, mi = int(m.group(1)), int(m.group(2))
+    if 0 <= h <= 23 and 0 <= mi <= 59:
+        return (h * 60 + mi) / 1440.0
+    return None
 
 
 def format_reiwa_date(date_iso: str) -> str:
@@ -86,13 +107,18 @@ def prepare_excel_image(src_path: str, temp_dir: Path, max_dim: int = 1600) -> s
 
 def _match_sheet_kind(sheet_name: str) -> Optional[str]:
     norm = normalize_text(sheet_name).replace(" ", "").replace("　", "")
-    if re.search(r"様式-?6-1", norm):
+    # Only match primary form sheets starting with 様式 (skip Copy6-1, 前回点検情報（様式7-1）, etc.)
+    if not norm.startswith("様式"):
+        return None
+    if re.match(r"^様式-?4(?:\D|$)", norm):
+        return "4"
+    if re.match(r"^様式-?6-1", norm):
         return "6-1"
-    if re.search(r"様式-?6-2", norm):
+    if re.match(r"^様式-?6-2", norm):
         return "6-2"
-    if re.search(r"様式-?7-1", norm):
+    if re.match(r"^様式-?7-1", norm):
         return "7-1"
-    if re.search(r"様式-?7-2", norm):
+    if re.match(r"^様式-?7-2", norm):
         return "7-2"
     return None
 
@@ -169,10 +195,25 @@ def _com_fit_rect(
     return new_left, new_top, new_w, new_h
 
 
-def _com_update_metadata_on_sheet(ws: Any, meta: Dict[str, str]) -> int:
-    """Update 地整, 事務所, 点検種別, 点検手法, 点検年月日, 点検時刻, 点検者 on a COM worksheet."""
+def _com_is_formula(cell: Any) -> bool:
+    try:
+        f = str(cell.Formula or "")
+        return f.startswith("=")
+    except Exception:
+        return False
+
+
+def _com_update_metadata_on_sheet(ws: Any, meta: Dict[str, str], is_source_sheet: bool = False) -> int:
+    """
+    Update 地整, 事務所, 点検種別, 点検手法, 点検年月日, 点検時刻, 点検者 on a COM worksheet.
+    Preserves formulas on linked sheets (様式-6-1, 6-2, 7-1, 7-2) and writes native Excel
+    date/time serials on the source sheet (様式-4_砂防設備点検個票) while shifting old T7 -> X36.
+    """
     updated = 0
+    date_obj = parse_date_obj(meta.get("inspection_date", ""))
     reiwa_date = format_reiwa_date(meta.get("inspection_date", ""))
+    start_frac = parse_time_fraction(meta.get("start_time", ""))
+    end_frac = parse_time_fraction(meta.get("end_time", ""))
     start_t = format_jp_time(meta.get("start_time", ""))
     end_t = format_jp_time(meta.get("end_time", ""))
 
@@ -185,7 +226,6 @@ def _com_update_metadata_on_sheet(ws: Any, meta: Dict[str, str]) -> int:
         "点検者": meta.get("inspectors", ""),
     }
 
-    # Read top 20x35 block in one COM call for speed
     vals = ws.Range(ws.Cells(1, 1), ws.Cells(20, 35)).Value
     if not vals:
         return 0
@@ -197,13 +237,25 @@ def _com_update_metadata_on_sheet(ws: Any, meta: Dict[str, str]) -> int:
             label = normalize_text(str(val)).replace(" ", "")
             if label in simple_map and simple_map[label]:
                 cell = ws.Cells(r_i, c_i)
-                # Step past the label's merged area to the value cell on the right
                 merge_cols = cell.MergeArea.Columns.Count if cell.MergeCells else 1
-                target_col = c_i + merge_cols
-                target_cell = ws.Cells(r_i, target_col)
+                target_cell = ws.Cells(r_i, c_i + merge_cols)
                 if target_cell.MergeCells:
                     target_cell = target_cell.MergeArea.Cells(1, 1)
-                target_cell.Value = simple_map[label]
+                if _com_is_formula(target_cell):
+                    continue
+                if label == "点検年月日":
+                    # On 様式-4, shift previous inspection date T7 -> X36 so 様式-7-1/7-2 前回調査 updates automatically!
+                    if is_source_sheet and target_cell.Value is not None:
+                        try:
+                            ws.Range("X36").Value = target_cell.Value
+                        except Exception:
+                            pass
+                    if date_obj is not None and (is_source_sheet or isinstance(target_cell.Value, datetime.datetime) or "ggge" in str(target_cell.NumberFormat or "")):
+                        target_cell.Value = date_obj
+                    else:
+                        target_cell.Value = reiwa_date
+                else:
+                    target_cell.Value = simple_map[label]
                 updated += 1
             elif label == "点検時刻" and (start_t or end_t):
                 cell = ws.Cells(r_i, c_i)
@@ -212,10 +264,12 @@ def _com_update_metadata_on_sheet(ws: Any, meta: Dict[str, str]) -> int:
                 start_cell = ws.Cells(r_i, c1)
                 if start_cell.MergeCells:
                     start_cell = start_cell.MergeArea.Cells(1, 1)
-                if start_t:
-                    start_cell.Value = start_t
+                if start_t and not _com_is_formula(start_cell):
+                    if start_frac is not None and (is_source_sheet or isinstance(start_cell.Value, (int, float))):
+                        start_cell.Value = start_frac
+                    else:
+                        start_cell.Value = start_t
                     updated += 1
-                # Find ～ cell and write end time after it
                 c1_span = ws.Cells(r_i, c1).MergeArea.Columns.Count if ws.Cells(r_i, c1).MergeCells else 1
                 c_tilde = c1 + c1_span
                 tilde_cell = ws.Cells(r_i, c_tilde)
@@ -224,8 +278,11 @@ def _com_update_metadata_on_sheet(ws: Any, meta: Dict[str, str]) -> int:
                 end_cell = ws.Cells(r_i, c_end)
                 if end_cell.MergeCells:
                     end_cell = end_cell.MergeArea.Cells(1, 1)
-                if end_t:
-                    end_cell.Value = end_t
+                if end_t and not _com_is_formula(end_cell):
+                    if end_frac is not None and (is_source_sheet or isinstance(end_cell.Value, (int, float))):
+                        end_cell.Value = end_frac
+                    else:
+                        end_cell.Value = end_t
                     updated += 1
     return updated
 
@@ -254,7 +311,7 @@ def _com_update_form6_sheet(
     log_cb: Callable[[str], None],
 ) -> int:
     """Update 様式-6-1 or 様式-6-2 photo slots by 写真番号."""
-    used_rows = min(ws.UsedRange.Rows.Count + ws.UsedRange.Row, 500)
+    used_rows = min(ws.UsedRange.Rows.Count + ws.UsedRange.Row, 1000)
     used_cols = min(ws.UsedRange.Columns.Count + ws.UsedRange.Column, 40)
     vals = ws.Range(ws.Cells(1, 1), ws.Cells(used_rows, used_cols)).Value
     if not vals:
@@ -268,7 +325,6 @@ def _com_update_form6_sheet(
                 continue
             txt = normalize_text(str(val)).replace(" ", "")
             if txt == "写真番号":
-                # Value is to the right of 写真番号 cell
                 cell = ws.Cells(r_i, c_i)
                 span = cell.MergeArea.Columns.Count if cell.MergeCells else 1
                 num_val = ws.Cells(r_i, c_i + span).Value
@@ -279,20 +335,14 @@ def _com_update_form6_sheet(
     if not headers:
         return 0
 
-    # Determine unique header columns and rows to compute slot boundaries
     header_cols = sorted(set(c for _, c, _ in headers))
     header_rows = sorted(set(r for r, _, _ in headers))
-    avg_row_step = 20
-    if len(header_rows) >= 2:
-        diffs = [header_rows[i + 1] - header_rows[i] for i in range(len(header_rows) - 1)]
-        avg_row_step = max(10, int(round(sum(diffs) / len(diffs))))
 
     pasted = 0
     for r_i, c_i, key in headers:
         if key not in photo_lookup:
             continue
 
-        # Horizontal bounds: from this header col to next header col (or right edge)
         col_idx = header_cols.index(c_i)
         if col_idx + 1 < len(header_cols):
             end_col = header_cols[col_idx + 1] - 1
@@ -300,9 +350,9 @@ def _com_update_form6_sheet(
             col_width = (header_cols[1] - header_cols[0]) if len(header_cols) >= 2 else 13
             end_col = min(used_cols + 5, c_i + col_width - 1)
 
-        # Vertical bounds: below header row to next header row
+        # Bound strictly to standard 16-row photo frame (r+4 .. r+19) so page-break diagrams are never touched!
         next_rows = [hr for hr in header_rows if hr > r_i]
-        end_row = (next_rows[0] - 1) if next_rows else (r_i + avg_row_step - 1)
+        end_row = min(next_rows[0] - 1, r_i + 19) if next_rows else (r_i + 19)
         box_start_row = min(end_row, r_i + 4)
 
         slot_left = float(ws.Cells(r_i, c_i).Left)
@@ -310,13 +360,11 @@ def _com_update_form6_sheet(
         slot_right = float(ws.Cells(r_i, end_col).Left + ws.Cells(r_i, end_col).Width)
         slot_bottom = float(ws.Cells(end_row, c_i).Top + ws.Cells(end_row, c_i).Height)
 
-        # Default box (if no existing image)
         box_left = slot_left + 4.0
         box_top = float(ws.Cells(box_start_row, c_i).Top) + 2.0
         box_w = max(40.0, slot_right - slot_left - 8.0)
         box_h = max(40.0, slot_bottom - box_top - 4.0)
 
-        # If an existing image sits in this slot, reuse its exact bounding box!
         existing = _com_shapes_in_box(ws, slot_left, slot_top, slot_right, slot_bottom)
         if existing:
             ref = existing[0]
@@ -352,13 +400,13 @@ def _com_update_form7_sheet(
 ) -> int:
     """
     Update 様式-7-1 or 様式-7-2:
-    1) Shift 今回調査 日時 -> 前回調査 日時, set new 今回調査 日時.
+    1) Shift 今回調査 日時 -> 前回調査 日時, set new 今回調査 日時 (preserving formulas if linked to 様式-4).
     2) For each 写真番号 row present in the sheet:
        - Delete existing photo in 前回調査 box
        - Move existing photo from 今回調査 box -> 前回調査 box
        - Paste new matched photo (from 6-1 or 6-2) into 今回調査 box
     """
-    used_rows = min(ws.UsedRange.Rows.Count + ws.UsedRange.Row, 400)
+    used_rows = min(ws.UsedRange.Rows.Count + ws.UsedRange.Row, 800)
     used_cols = min(ws.UsedRange.Columns.Count + ws.UsedRange.Column, 45)
     vals = ws.Range(ws.Cells(1, 1), ws.Cells(used_rows, used_cols)).Value
     if not vals:
@@ -371,7 +419,6 @@ def _com_update_form7_sheet(
     num_col: Optional[int] = None
     header_bottom_row = 1
 
-    # Locate 今回調査, 前回調査, 写真番号 columns
     for r_i, row in enumerate(vals[:25], start=1):
         for c_i, val in enumerate(row, start=1):
             if val is None:
@@ -383,11 +430,9 @@ def _com_update_form7_sheet(
                 span_r = cell.MergeArea.Rows.Count if cell.MergeCells else 1
                 header_bottom_row = max(header_bottom_row, r_i + span_r - 1)
             elif "今回調査" in txt and cur_col_start is None:
-                cell = ws.Cells(r_i, c_i)
                 cur_col_start = c_i
                 header_bottom_row = max(header_bottom_row, r_i)
             elif "前回調査" in txt and prev_col_start is None:
-                cell = ws.Cells(r_i, c_i)
                 prev_col_start = c_i
                 header_bottom_row = max(header_bottom_row, r_i)
 
@@ -402,7 +447,7 @@ def _com_update_form7_sheet(
     col_span = max(4, prev_col_start - cur_col_start)
     prev_col_end = min(used_cols + 5, prev_col_start + col_span - 1)
 
-    # Shift 日時 cells (search in header rows near 今回調査 / 前回調査)
+    # Shift 日時 cells ONLY when they are NOT formulas (when linked to 様式-4!T7 / X36, 様式-4 already shifted them!)
     short_new_date = format_short_jp_date(new_date_iso)
     cur_date_cell = None
     prev_date_cell = None
@@ -424,14 +469,14 @@ def _com_update_form7_sheet(
                     prev_date_cell = val_cell
 
     if cur_date_cell is not None and prev_date_cell is not None:
-        old_cur_date = cur_date_cell.Value
-        if old_cur_date is not None and str(old_cur_date).strip() != "":
-            prev_date_cell.Value = old_cur_date
-        if short_new_date:
+        if not _com_is_formula(prev_date_cell):
+            old_cur_date = cur_date_cell.Value
+            if old_cur_date is not None and str(old_cur_date).strip() != "":
+                prev_date_cell.Value = old_cur_date
+        if not _com_is_formula(cur_date_cell) and short_new_date:
             cur_date_cell.Value = short_new_date
-        log_cb(f"  [{ws.Name}] Shifted date: {old_cur_date} -> 前回調査, new 今回調査 = {short_new_date}")
+        log_cb(f"  [{ws.Name}] Verified/shifted 今回調査 -> 前回調査 date")
 
-    # Collect numbered rows in num_col below header
     row_entries: List[Tuple[int, int, str]] = []
     seen_rows = set()
     for r_i in range(header_bottom_row + 1, used_rows + 1):
@@ -446,7 +491,6 @@ def _com_update_form7_sheet(
                 seen_rows.add(rr)
             row_entries.append((r_i, r_end, key))
 
-    # If unmerged single rows, infer block height from distance to next entry
     for idx in range(len(row_entries)):
         r_start, r_end, key = row_entries[idx]
         if r_end == r_start:
@@ -468,16 +512,11 @@ def _com_update_form7_sheet(
         box_bottom = float(ws.Cells(r_end, cur_col_start).Top + ws.Cells(r_end, cur_col_start).Height)
         box_h = max(30.0, box_bottom - box_top)
 
-        # 1) Remove old 前回調査 photo(s)
         prev_shapes = _com_shapes_in_box(ws, prev_left, box_top, prev_right, box_bottom)
-        prev_box = (prev_left + 4.0, box_top + 4.0, max(30.0, prev_right - prev_left - 8.0), max(30.0, box_h - 8.0))
         if prev_shapes:
-            ref_p = prev_shapes[0]
-            prev_box = (float(ref_p.Left), float(ref_p.Top), float(ref_p.Width), float(ref_p.Height))
             for shp in prev_shapes:
                 shp.Delete()
 
-        # 2) Shift existing 今回調査 photo(s) -> 前回調査
         cur_shapes = _com_shapes_in_box(ws, cur_left, box_top, cur_right, box_bottom)
         cur_box = (cur_left + 4.0, box_top + 4.0, max(30.0, cur_right - cur_left - 8.0), max(30.0, box_h - 8.0))
         if cur_shapes:
@@ -486,7 +525,6 @@ def _com_update_form7_sheet(
             for shp in cur_shapes:
                 shp.Left = shp.Left + shift_dx
 
-        # 3) Insert new photo into 今回調査 if available for this photo number
         if key in photo_lookup:
             img_file = prepare_excel_image(photo_lookup[key], temp_dir)
             with Image.open(img_file) as im:
@@ -531,11 +569,19 @@ def _process_excel_com(
         excel.ScreenUpdating = False
 
         wb = excel.Workbooks.Open(os.path.abspath(str(excel_path)), UpdateLinks=0, ReadOnly=False)
+
+        # Pass 1: Update 様式-4_砂防設備点検個票 first so all formula-linked sheets inherit new metadata & T7->X36!
+        for ws in wb.Worksheets:
+            if _match_sheet_kind(ws.Name) == "4":
+                log_cb(f"Updating source metadata sheet: {ws.Name}")
+                _com_update_metadata_on_sheet(ws, meta, is_source_sheet=True)
+                stats["sheets_updated"].append(ws.Name)
+
+        # Pass 2: Update 様式-6-1, 6-2, 7-1, 7-2
         for ws in wb.Worksheets:
             kind = _match_sheet_kind(ws.Name)
-            # Update metadata on all target sheets
             if kind in ("6-1", "6-2", "7-1", "7-2"):
-                _com_update_metadata_on_sheet(ws, meta)
+                _com_update_metadata_on_sheet(ws, meta, is_source_sheet=False)
             if kind == "6-1":
                 log_cb(f"Updating sheet: {ws.Name}")
                 cnt = _com_update_form6_sheet(ws, lookup_6_1, temp_dir, log_cb)
@@ -597,9 +643,28 @@ def _openpyxl_write_cell(ws: Any, row: int, col: int, value: Any) -> None:
     ws.cell(row, col).value = value
 
 
-def _openpyxl_update_metadata(ws: Any, meta: Dict[str, str]) -> int:
+def _openpyxl_is_formula(ws: Any, row: int, col: int) -> bool:
+    for rng in ws.merged_cells.ranges:
+        if rng.min_row <= row <= rng.max_row and rng.min_col <= col <= rng.max_col:
+            v = ws.cell(rng.min_row, rng.min_col).value
+            return isinstance(v, str) and v.startswith("=")
+    v = ws.cell(row, col).value
+    return isinstance(v, str) and v.startswith("=")
+
+
+def _openpyxl_read_cell(ws: Any, row: int, col: int) -> Any:
+    for rng in ws.merged_cells.ranges:
+        if rng.min_row <= row <= rng.max_row and rng.min_col <= col <= rng.max_col:
+            return ws.cell(rng.min_row, rng.min_col).value
+    return ws.cell(row, col).value
+
+
+def _openpyxl_update_metadata(ws: Any, meta: Dict[str, str], is_source_sheet: bool = False) -> int:
     updated = 0
+    date_obj = parse_date_obj(meta.get("inspection_date", ""))
     reiwa_date = format_reiwa_date(meta.get("inspection_date", ""))
+    start_frac = parse_time_fraction(meta.get("start_time", ""))
+    end_frac = parse_time_fraction(meta.get("end_time", ""))
     start_t = format_jp_time(meta.get("start_time", ""))
     end_t = format_jp_time(meta.get("end_time", ""))
 
@@ -620,20 +685,40 @@ def _openpyxl_update_metadata(ws: Any, meta: Dict[str, str]) -> int:
             label = normalize_text(str(v)).replace(" ", "")
             if label in simple_map and simple_map[label]:
                 _, cspan = _openpyxl_merged_span(ws, r, c)
-                _openpyxl_write_cell(ws, r, c + cspan, simple_map[label])
+                tc = c + cspan
+                if _openpyxl_is_formula(ws, r, tc):
+                    continue
+                if label == "点検年月日":
+                    cur_v = _openpyxl_read_cell(ws, r, tc)
+                    if is_source_sheet and cur_v is not None:
+                        ws["X36"].value = cur_v
+                    if date_obj is not None and (is_source_sheet or isinstance(cur_v, datetime.datetime)):
+                        _openpyxl_write_cell(ws, r, tc, date_obj)
+                    else:
+                        _openpyxl_write_cell(ws, r, tc, reiwa_date)
+                else:
+                    _openpyxl_write_cell(ws, r, tc, simple_map[label])
                 updated += 1
             elif label == "点検時刻" and (start_t or end_t):
                 _, cspan = _openpyxl_merged_span(ws, r, c)
                 c1 = c + cspan
-                if start_t:
-                    _openpyxl_write_cell(ws, r, c1, start_t)
+                if start_t and not _openpyxl_is_formula(ws, r, c1):
+                    cur_s = _openpyxl_read_cell(ws, r, c1)
+                    if start_frac is not None and (is_source_sheet or isinstance(cur_s, (int, float))):
+                        _openpyxl_write_cell(ws, r, c1, start_frac)
+                    else:
+                        _openpyxl_write_cell(ws, r, c1, start_t)
                     updated += 1
                 _, c1_span = _openpyxl_merged_span(ws, r, c1)
                 c_tilde = c1 + c1_span
                 _, t_span = _openpyxl_merged_span(ws, r, c_tilde)
                 c_end = c_tilde + t_span
-                if end_t:
-                    _openpyxl_write_cell(ws, r, c_end, end_t)
+                if end_t and not _openpyxl_is_formula(ws, r, c_end):
+                    cur_e = _openpyxl_read_cell(ws, r, c_end)
+                    if end_frac is not None and (is_source_sheet or isinstance(cur_e, (int, float))):
+                        _openpyxl_write_cell(ws, r, c_end, end_frac)
+                    else:
+                        _openpyxl_write_cell(ws, r, c_end, end_t)
                     updated += 1
     return updated
 
@@ -661,7 +746,7 @@ def _openpyxl_add_image(ws: Any, img_path: str, row_1: int, col_1: int, width_px
 
 def _openpyxl_update_form6(ws: Any, photo_lookup: Dict[str, str], temp_dir: Path, log_cb: Callable[[str], None]) -> int:
     headers: List[Tuple[int, int, str]] = []
-    for r in range(1, min(ws.max_row + 1, 500)):
+    for r in range(1, min(ws.max_row + 1, 1000)):
         for c in range(1, min(ws.max_column + 1, 40)):
             v = ws.cell(r, c).value
             if v is not None and normalize_text(str(v)).replace(" ", "") == "写真番号":
@@ -683,9 +768,9 @@ def _openpyxl_update_form6(ws: Any, photo_lookup: Dict[str, str], temp_dir: Path
         col_idx = header_cols.index(c)
         end_col = (header_cols[col_idx + 1] - 1) if (col_idx + 1 < len(header_cols)) else (c + 12)
         next_rows = [hr for hr in header_rows if hr > r]
-        end_row = (next_rows[0] - 1) if next_rows else (r + 19)
+        # Bound strictly to standard 16-row photo frame (r+4 .. r+19) so page-break diagrams are never touched!
+        end_row = min(next_rows[0] - 1, r + 19) if next_rows else (r + 19)
 
-        # Remove old images in this slot
         kept = []
         target_r, target_c = r + 4, c
         for im in getattr(ws, "_images", []):
@@ -699,7 +784,7 @@ def _openpyxl_update_form6(ws: Any, photo_lookup: Dict[str, str], temp_dir: Path
         img_file = prepare_excel_image(photo_lookup[key], temp_dir)
         _openpyxl_add_image(ws, img_file, target_r, target_c, width_px=400, height_px=270)
         pasted += 1
-        log_cb(f"  [{ws.Name if hasattr(ws, 'Name') else ws.title}] Pasted photo #{key} -> {Path(photo_lookup[key]).name}")
+        log_cb(f"  [{ws.title}] Pasted photo #{key} -> {Path(photo_lookup[key]).name}")
 
     return pasted
 
@@ -744,7 +829,7 @@ def _openpyxl_update_form7(
     cur_col_end = prev_col_start - 1
     prev_col_end = prev_col_start + max(4, prev_col_start - cur_col_start) - 1
 
-    # Shift 日時
+    # Shift 日時 ONLY when not formula-driven by 様式-4
     short_new_date = format_short_jp_date(new_date_iso)
     cur_date_pos = None
     prev_date_pos = None
@@ -759,17 +844,17 @@ def _openpyxl_update_form7(
                     prev_date_pos = (r, c + cspan)
 
     if cur_date_pos and prev_date_pos:
-        old_val = ws.cell(*cur_date_pos).value
-        if old_val is not None and str(old_val).strip() != "":
-            _openpyxl_write_cell(ws, prev_date_pos[0], prev_date_pos[1], old_val)
-        if short_new_date:
+        if not _openpyxl_is_formula(ws, *prev_date_pos):
+            old_val = _openpyxl_read_cell(ws, *cur_date_pos)
+            if old_val is not None and str(old_val).strip() != "":
+                _openpyxl_write_cell(ws, prev_date_pos[0], prev_date_pos[1], old_val)
+        if not _openpyxl_is_formula(ws, *cur_date_pos) and short_new_date:
             _openpyxl_write_cell(ws, cur_date_pos[0], cur_date_pos[1], short_new_date)
-        log_cb(f"  [{ws.title}] Shifted date: {old_val} -> 前回調査, new 今回調査 = {short_new_date}")
+        log_cb(f"  [{ws.title}] Verified/shifted 今回調査 -> 前回調査 date")
 
-    # Collect numbered rows
     row_entries: List[Tuple[int, int, str]] = []
     seen = set()
-    for r in range(header_bottom + 1, ws.max_row + 1):
+    for r in range(header_bottom + 1, min(ws.max_row + 1, 800)):
         if r in seen:
             continue
         key = _normalize_photo_key(ws.cell(r, num_col).value)
@@ -793,10 +878,8 @@ def _openpyxl_update_form7(
         for im in getattr(ws, "_images", []):
             ir, ic = _openpyxl_anchor_pos(im)
             if rs <= ir <= re_row and prev_col_start <= ic <= prev_col_end:
-                # Drop old 前回調査 image
                 continue
             elif rs <= ir <= re_row and cur_col_start <= ic <= cur_col_end:
-                # Shift 今回調査 image -> 前回調査
                 try:
                     raw_bytes = im._data()
                     buf = io.BytesIO(raw_bytes)
@@ -835,11 +918,19 @@ def _process_excel_openpyxl(
     wb = openpyxl.load_workbook(excel_path, keep_vba=keep_vba)
     stats = {"engine": "openpyxl", "sheets_updated": [], "photos_pasted": 0}
 
+    # Pass 1: Update 様式-4 source metadata sheet first
+    for sname in wb.sheetnames:
+        if _match_sheet_kind(sname) == "4":
+            log_cb(f"Updating source metadata sheet: {sname}")
+            _openpyxl_update_metadata(wb[sname], meta, is_source_sheet=True)
+            stats["sheets_updated"].append(sname)
+
+    # Pass 2: Update 様式-6-1, 6-2, 7-1, 7-2
     for sname in wb.sheetnames:
         ws = wb[sname]
         kind = _match_sheet_kind(sname)
         if kind in ("6-1", "6-2", "7-1", "7-2"):
-            _openpyxl_update_metadata(ws, meta)
+            _openpyxl_update_metadata(ws, meta, is_source_sheet=False)
         if kind == "6-1":
             log_cb(f"Updating sheet: {sname}")
             stats["photos_pasted"] += _openpyxl_update_form6(ws, lookup_6_1, temp_dir, log_cb)
