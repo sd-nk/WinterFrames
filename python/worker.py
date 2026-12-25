@@ -39,12 +39,13 @@ def cmd_scan(args: argparse.Namespace) -> None:
     from scanner import scan_workspace
 
     req = json.loads(Path(args.request).read_text(encoding="utf-8"))
-    emit("progress", {"percent": 10, "message": "Scanning old & new year folders..."})
+    emit("progress", {"percent": 2, "message": "Scanning old & new year folders..."})
     data = scan_workspace(
         old_root_str=req["old_root"],
         new_root_str=req["new_root"],
         include_subfolders_new=bool(req.get("include_subfolders_new", False)),
         exclude_patrol=bool(req.get("exclude_patrol", True)),
+        progress_cb=lambda pct, msg: emit("progress", {"percent": pct, "message": msg}),
     )
     emit("progress", {"percent": 100, "message": f"Found {len(data['facilities'])} facilities."})
     emit("result", {"data": data})
@@ -137,15 +138,25 @@ def cmd_generate(args: argparse.Namespace) -> None:
         })
         emit("log", {"level": "info", "message": f"=== [{idx + 1}/{len(facilities)}] {fac_name} ==="})
 
-        summary = generate_facility_output(
-            facility_job=fac,
-            output_root_str=output_root,
-            excel_engine=excel_engine,
-            log_cb=lambda m: emit("log", {"level": "info", "message": m}),
-        )
-        summaries.append(summary)
+        try:
+            summary = generate_facility_output(
+                facility_job=fac,
+                output_root_str=output_root,
+                excel_engine=excel_engine,
+                log_cb=lambda m: emit("log", {"level": "info", "message": m}),
+            )
+            summaries.append(summary)
+        except Exception as exc:
+            emit("log", {"level": "error", "message": f"[ERROR] {fac_name}: {exc}"})
+            summaries.append({
+                "facility": fac_name,
+                "output_dir": "",
+                "excel_path": "",
+                "copied_photos": 0,
+                "excel_stats": {"engine": f"ERROR: {exc}", "sheets_updated": [], "photos_pasted": 0},
+            })
 
-    emit("progress", {"percent": 100, "message": "All reports generated successfully!"})
+    emit("progress", {"percent": 100, "message": "Batch generation complete!"})
     emit("result", {"data": {"output_root": output_root, "summaries": summaries}})
 
 

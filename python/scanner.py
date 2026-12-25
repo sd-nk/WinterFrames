@@ -324,6 +324,7 @@ def scan_workspace(
     new_root_str: str,
     include_subfolders_new: bool = False,
     exclude_patrol: bool = True,
+    progress_cb: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Scan both old-year root and new-year root folders, pair facilities automatically,
@@ -352,8 +353,12 @@ def scan_workspace(
 
     used_new_paths = set()
     facilities = []
+    total_old = max(1, len(old_dirs))
 
-    for od in old_dirs:
+    for idx, od in enumerate(old_dirs):
+        if progress_cb:
+            pct = int(((idx) / total_old) * 90) + 5
+            progress_cb(pct, f"[{idx + 1}/{len(old_dirs)}] Scanning {od.name}...")
         o_code = extract_facility_code(od.name)
         o_core = extract_facility_name_core(od.name)
 

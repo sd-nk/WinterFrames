@@ -311,7 +311,7 @@ def _com_update_form6_sheet(
     log_cb: Callable[[str], None],
 ) -> int:
     """Update 様式-6-1 or 様式-6-2 photo slots by 写真番号."""
-    used_rows = min(ws.UsedRange.Rows.Count + ws.UsedRange.Row, 1000)
+    used_rows = min(ws.UsedRange.Rows.Count + ws.UsedRange.Row, 5000)
     used_cols = min(ws.UsedRange.Columns.Count + ws.UsedRange.Column, 40)
     vals = ws.Range(ws.Cells(1, 1), ws.Cells(used_rows, used_cols)).Value
     if not vals:
@@ -746,7 +746,7 @@ def _openpyxl_add_image(ws: Any, img_path: str, row_1: int, col_1: int, width_px
 
 def _openpyxl_update_form6(ws: Any, photo_lookup: Dict[str, str], temp_dir: Path, log_cb: Callable[[str], None]) -> int:
     headers: List[Tuple[int, int, str]] = []
-    for r in range(1, min(ws.max_row + 1, 1000)):
+    for r in range(1, min(ws.max_row + 1, 5000)):
         for c in range(1, min(ws.max_column + 1, 40)):
             v = ws.cell(r, c).value
             if v is not None and normalize_text(str(v)).replace(" ", "") == "写真番号":
