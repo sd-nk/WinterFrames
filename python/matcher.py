@@ -15,6 +15,53 @@ from PIL import Image, ImageOps
 from scipy.optimize import linear_sum_assignment
 
 
+def _ensure_clean_torchvision() -> bool:
+    """
+    Test whether torchvision loads cleanly with the installed PyTorch.
+    If torchvision has an ABI mismatch (e.g. torch 2.10+cu128 with torchvision 0.22),
+    clean up partially initialized torchvision entries and disable torchvision inside
+    `transformers.utils.import_utils` so `Dinov2WithRegistersModel` loads cleanly
+    with pure PyTorch + PIL/NumPy on GPU.
+    """
+    import sys
+
+    try:
+        import torchvision  # type: ignore
+        _ = torchvision.transforms.InterpolationMode
+        return True
+    except Exception:
+        for mod_name in [k for k in list(sys.modules.keys()) if k == "torchvision" or k.startswith("torchvision.")]:
+            sys.modules.pop(mod_name, None)
+
+        os.environ["USE_TORCHVISION"] = "0"
+
+        # If transformers is already imported, flip its cached flag immediately
+        iu = sys.modules.get("transformers.utils.import_utils")
+        if iu is not None:
+            try:
+                setattr(iu, "_torchvision_available", False)
+            except Exception:
+                pass
+        return False
+
+
+def _disable_transformers_torchvision_flag() -> None:
+    """Ensure transformers never tries to import broken/mismatched torchvision."""
+    import sys
+    try:
+        import transformers.utils.import_utils as iu  # type: ignore
+        iu._torchvision_available = False
+        iu.is_torchvision_available = lambda: False
+    except Exception:
+        iu = sys.modules.get("transformers.utils.import_utils")
+        if iu is not None:
+            try:
+                setattr(iu, "_torchvision_available", False)
+                setattr(iu, "is_torchvision_available", lambda: False)
+            except Exception:
+                pass
+
+
 def detect_hardware_and_model(model_dir: str) -> Dict[str, Any]:
     """
     Inspect available compute hardware (CUDA GPU vs CPU) and verify whether
@@ -79,8 +126,8 @@ def detect_hardware_and_model(model_dir: str) -> Dict[str, Any]:
             gpu_name = nvidia_gpu_detected
 
     try:
-        import transformers  # type: ignore  # noqa: F401
-        transformers_available = True
+        import importlib.util
+        transformers_available = importlib.util.find_spec("transformers") is not None
     except Exception:
         pass
 
@@ -173,13 +220,22 @@ class OfflineDINOv2Embedder:
                 )
             import json
             import torch  # type: ignore
+
+            tv_ok = _ensure_clean_torchvision()
+            if not tv_ok:
+                if progress_cb:
+                    progress_cb("Isolated mismatched torchvision — using pure PyTorch + PIL/NumPy (GPU unaffected).")
+                _disable_transformers_torchvision_flag()
+
+            os.environ["HF_HUB_OFFLINE"] = "1"
+            os.environ["TRANSFORMERS_OFFLINE"] = "1"
+            os.environ["USE_TORCHVISION"] = "1" if tv_ok else "0"
+
             from transformers import AutoModel  # type: ignore
 
             self._torch = torch
-            os.environ["HF_HUB_OFFLINE"] = "1"
-            os.environ["TRANSFORMERS_OFFLINE"] = "1"
 
-            # Read preprocessor_config.json directly (fast, zero torchvision ABI issues!)
+            # Read preprocessor_config.json directly (fast, zero torchvision dependency!)
             self._img_size = 224
             self._mean = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 3, 1, 1)
             self._std = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(1, 3, 1, 1)
@@ -199,16 +255,17 @@ class OfflineDINOv2Embedder:
                 except Exception:
                     pass
 
-            # Optionally try AutoImageProcessor, but never fail if torchvision has an ABI mismatch
-            try:
-                from transformers import AutoImageProcessor  # type: ignore
-                self.processor = AutoImageProcessor.from_pretrained(
-                    model_dir, local_files_only=True
-                )
-            except Exception as exc:
+            # Only use AutoImageProcessor if torchvision is healthy; otherwise use built-in exact PIL+NumPy preprocessor
+            if tv_ok:
+                try:
+                    from transformers import AutoImageProcessor  # type: ignore
+                    self.processor = AutoImageProcessor.from_pretrained(
+                        model_dir, local_files_only=True
+                    )
+                except Exception:
+                    self.processor = None
+            else:
                 self.processor = None
-                if progress_cb:
-                    progress_cb(f"Using built-in PIL+NumPy DINOv2 preprocessor ({self._img_size}px; skipped AutoImageProcessor: {exc})")
 
             self.model = AutoModel.from_pretrained(model_dir, local_files_only=True)
             self.model.eval()
