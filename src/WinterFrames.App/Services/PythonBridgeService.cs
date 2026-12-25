@@ -48,6 +48,31 @@ public sealed class PythonBridgeService
             "py"
         };
 
+        // Discover side-by-side Windows Python versions (e.g. 3.13, 3.12, 3.11) via py launcher
+        foreach (var ver in new[] { "-3.13", "-3.12", "-3.11", "-3.10" })
+        {
+            try
+            {
+                var psiVer = new ProcessStartInfo
+                {
+                    FileName = "py",
+                    Arguments = $"{ver} -c \"import sys; print(sys.executable)\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                using var pv = Process.Start(psiVer);
+                if (pv != null && pv.WaitForExit(3000) && pv.ExitCode == 0)
+                {
+                    var exePath = pv.StandardOutput.ReadToEnd().Trim();
+                    if (!string.IsNullOrWhiteSpace(exePath) && File.Exists(exePath))
+                        candidates.Add(exePath);
+                }
+            }
+            catch { }
+        }
+
         // Also check common Conda / user Python locations on Windows
         var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (!string.IsNullOrWhiteSpace(userProfile))
