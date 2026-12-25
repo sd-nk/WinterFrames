@@ -41,36 +41,41 @@ public sealed class PythonBridgeService
             "py"
         };
 
+        string? firstWorking = null;
         foreach (var cand in candidates)
         {
-            if (Path.IsPathRooted(cand))
+            if (Path.IsPathRooted(cand) && !File.Exists(cand))
+                continue;
+
+            try
             {
-                if (File.Exists(cand)) return cand;
-            }
-            else
-            {
-                try
+                var psi = new ProcessStartInfo
                 {
-                    var psi = new ProcessStartInfo
+                    FileName = cand,
+                    Arguments = "-c \"import sys; print('OK'); import torch; print('CUDA' if torch.cuda.is_available() else 'CPU')\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                using var p = Process.Start(psi);
+                if (p != null && p.WaitForExit(4000))
+                {
+                    var stdout = p.StandardOutput.ReadToEnd();
+                    if (stdout.Contains("OK"))
                     {
-                        FileName = cand,
-                        Arguments = "--version",
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true,
-                        UseShellExecute = false,
-                        CreateNoWindow = true,
-                    };
-                    using var p = Process.Start(psi);
-                    if (p != null && p.WaitForExit(3000) && p.ExitCode == 0)
-                        return cand;
+                        firstWorking ??= cand;
+                        if (stdout.Contains("CUDA"))
+                            return cand; // Strongly prefer GPU-enabled Python!
+                    }
                 }
-                catch
-                {
-                    // try next
-                }
+            }
+            catch
+            {
+                // try next
             }
         }
-        return null;
+        return firstWorking;
     }
 
     public async Task<JsonElement> RunCommandAsync(

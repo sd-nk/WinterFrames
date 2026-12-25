@@ -42,7 +42,7 @@ public sealed class StepVisibilityConverter : IValueConverter
 
 public sealed class StepActiveBrushConverter : IValueConverter
 {
-    private static readonly SolidColorBrush ActiveBg = new(Color.FromRgb(0x1E, 0x29, 0x42));
+    private static readonly SolidColorBrush ActiveBg = new(Color.FromRgb(0xEE, 0xF2, 0xFF));   // Soft Indigo 50
     private static readonly SolidColorBrush InactiveBg = new(Colors.Transparent);
 
     public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
@@ -50,6 +50,22 @@ public sealed class StepActiveBrushConverter : IValueConverter
         if (value is int step && parameter is string s && int.TryParse(s, out int target))
             return step == target ? ActiveBg : InactiveBg;
         return InactiveBg;
+    }
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
+        => Binding.DoNothing;
+}
+
+public sealed class StepActiveTextBrushConverter : IValueConverter
+{
+    private static readonly SolidColorBrush ActiveFg = new(Color.FromRgb(0x43, 0x38, 0xCA));   // Indigo 700
+    private static readonly SolidColorBrush InactiveFg = new(Color.FromRgb(0x47, 0x55, 0x69)); // Slate 600
+
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+    {
+        if (value is int step && parameter is string s && int.TryParse(s, out int target))
+            return step == target ? ActiveFg : InactiveFg;
+        return InactiveFg;
     }
 
     public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)

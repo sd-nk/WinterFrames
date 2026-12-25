@@ -25,7 +25,7 @@ public sealed class MainViewModel : ViewModelBase
     private string _newRootFolder = "";
     private string _outputRootFolder = "";
     private bool _includeSubfoldersNew;
-    private bool _excludePatrol = true;
+    private bool _excludePatrol = false;
     private double _highThreshold = 0.65;
     private double _lowThreshold = 0.45;
     private string _selectedExcelEngine = "auto";

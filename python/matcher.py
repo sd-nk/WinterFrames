@@ -32,12 +32,29 @@ def detect_hardware_and_model(model_dir: str) -> Dict[str, Any]:
     torch_available = False
     transformers_available = False
     cuda_available = False
+    torch_cuda_version = ""
     gpu_name = ""
     device_note = ""
+
+    # Check if an NVIDIA GPU physically exists on this machine via nvidia-smi
+    nvidia_gpu_detected = ""
+    try:
+        import subprocess
+        smi = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        if smi.returncode == 0 and smi.stdout.strip():
+            nvidia_gpu_detected = smi.stdout.strip().splitlines()[0].strip()
+    except Exception:
+        pass
 
     try:
         import torch  # type: ignore
         torch_available = True
+        torch_cuda_version = str(torch.version.cuda or "")
         if torch.cuda.is_available():
             try:
                 gpu_name = torch.cuda.get_device_name(0)
@@ -47,9 +64,19 @@ def detect_hardware_and_model(model_dir: str) -> Dict[str, Any]:
                 cuda_available = True
             except Exception as exc:
                 cuda_available = False
-                device_note = f"CUDA detected ({gpu_name}) but kernel failed ({exc}); using CPU."
+                device_note = (
+                    f"GPU detected ({gpu_name}), but PyTorch CUDA ({torch_cuda_version}) failed: {exc}. "
+                    "Run setup_python.bat to install CUDA 12.8 PyTorch (supports RTX 5090 & RTX 3070)."
+                )
+        elif nvidia_gpu_detected:
+            gpu_name = nvidia_gpu_detected
+            device_note = (
+                f"NVIDIA GPU detected ({nvidia_gpu_detected}), but CPU-only PyTorch is installed. "
+                "Run setup_python.bat to enable GPU acceleration."
+            )
     except Exception:
-        pass
+        if nvidia_gpu_detected:
+            gpu_name = nvidia_gpu_detected
 
     try:
         import transformers  # type: ignore  # noqa: F401
@@ -65,6 +92,7 @@ def detect_hardware_and_model(model_dir: str) -> Dict[str, Any]:
         "has_weights": has_weights,
         "weight_files": weight_files,
         "torch_available": torch_available,
+        "torch_cuda_version": torch_cuda_version,
         "transformers_available": transformers_available,
         "cuda_available": cuda_available,
         "gpu_name": gpu_name,
