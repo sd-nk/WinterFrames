@@ -1,6 +1,4 @@
-# Core ML & Image Processing
-torch>=2.1.0
-torchvision>=0.16.0
+# Core ML & Image Processing (torch & torchvision are installed with CUDA by setup_python.bat)
 transformers>=4.40.0
 safetensors>=0.4.2
 pillow>=10.0.0
