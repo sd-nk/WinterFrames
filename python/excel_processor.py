@@ -17,9 +17,11 @@ from __future__ import annotations
 
 import datetime
 import io
+import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unicodedata
@@ -623,6 +625,592 @@ def _process_excel_com(
 
 
 # ==============================================================================
+# ENGINE 1B: WINDOWS POWERSHELL EXCEL COM (ZERO PYTHON DEPENDENCIES)
+# ==============================================================================
+
+_POWERSHELL_EXCEL_COM_SCRIPT = r"""
+param(
+    [Parameter(Mandatory=$true)]
+    [string]$JobJsonPath
+)
+
+$ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
+function Normalize-Text {
+    param([object]$Val)
+    if ($null -eq $Val) { return "" }
+    return ([string]$Val).Normalize([System.Text.NormalizationForm]::FormKC).Trim()
+}
+
+function Match-SheetKind {
+    param([string]$SheetName)
+    $norm = (Normalize-Text $SheetName).Replace(" ", "").Replace([string][char]0x3000, "")
+    if (-not $norm.StartsWith("様式")) { return $null }
+    if ($norm -match '^様式-?4(?:\D|$)') { return "4" }
+    if ($norm -match '^様式-?6-1') { return "6-1" }
+    if ($norm -match '^様式-?6-2') { return "6-2" }
+    if ($norm -match '^様式-?7-1') { return "7-1" }
+    if ($norm -match '^様式-?7-2') { return "7-2" }
+    return $null
+}
+
+function Normalize-PhotoKey {
+    param([object]$Val)
+    if ($null -eq $Val) { return $null }
+    $s = (Normalize-Text $Val).Replace(" ", "")
+    if ([string]::IsNullOrEmpty($s)) { return $null }
+    if ($s.Contains("全景")) { return "0" }
+    if ($s -match '^(?:写真)?(\d+)(?:\.0+)?$') {
+        return ([int]$Matches[1]).ToString()
+    }
+    return $null
+}
+
+function Get-LookupEntry {
+    param($LookupObj, [string]$Key)
+    if ($null -eq $LookupObj -or [string]::IsNullOrEmpty($Key)) { return $null }
+    $prop = $LookupObj.PSObject.Properties[$Key]
+    if ($null -ne $prop) { return $prop.Value }
+    return $null
+}
+
+function Is-Formula {
+    param($Cell)
+    try {
+        $f = [string]$Cell.Formula
+        return $f.StartsWith("=")
+    } catch {
+        return $false
+    }
+}
+
+function Fit-Rect {
+    param(
+        [double]$ImgW, [double]$ImgH,
+        [double]$BoxL, [double]$BoxT, [double]$BoxW, [double]$BoxH,
+        [double]$Pad = 4.0
+    )
+    $availW = [Math]::Max(10.0, $BoxW - 2.0 * $Pad)
+    $availH = [Math]::Max(10.0, $BoxH - 2.0 * $Pad)
+    $scale = [Math]::Min($availW / [Math]::Max(1.0, $ImgW), $availH / [Math]::Max(1.0, $ImgH))
+    $nw = $ImgW * $scale
+    $nh = $ImgH * $scale
+    $nl = $BoxL + ($BoxW - $nw) / 2.0
+    $nt = $BoxT + ($BoxH - $nh) / 2.0
+    return @{ L = $nl; T = $nt; W = $nw; H = $nh }
+}
+
+function Get-ShapesInBox {
+    param($Ws, [double]$Left, [double]$Top, [double]$Right, [double]$Bottom)
+    $found = New-Object System.Collections.ArrayList
+    foreach ($shp in @($Ws.Shapes)) {
+        try {
+            $t = [int]$shp.Type
+            if ($t -ne 13 -and $t -ne 11) { continue }
+            $cx = [double]$shp.Left + [double]$shp.Width / 2.0
+            $cy = [double]$shp.Top + [double]$shp.Height / 2.0
+            if ($cx -ge $Left -and $cx -le $Right -and $cy -ge $Top -and $cy -le $Bottom) {
+                [void]$found.Add($shp)
+            }
+        } catch {
+            continue
+        }
+    }
+    return ,$found
+}
+
+function Update-Metadata {
+    param($Ws, $Meta, [bool]$IsSource)
+    $updated = 0
+    $dateObj = $null
+    if ($null -ne $Meta.date_ymd -and $Meta.date_ymd.Count -eq 3) {
+        $dateObj = New-Object DateTime ([int]$Meta.date_ymd[0]), ([int]$Meta.date_ymd[1]), ([int]$Meta.date_ymd[2])
+    }
+    $reiwaDate = [string]$Meta.reiwa_date
+    $startFrac = $Meta.start_frac
+    $endFrac = $Meta.end_frac
+    $startT = [string]$Meta.start_t
+    $endT = [string]$Meta.end_t
+
+    $simpleMap = @{
+        "地整" = [string]$Meta.bureau
+        "事務所" = [string]$Meta.office
+        "点検種別" = [string]$Meta.inspection_type
+        "点検手法" = [string]$Meta.inspection_method
+        "点検年月日" = $reiwaDate
+        "点検者" = [string]$Meta.inspectors
+    }
+
+    $vals = $Ws.Range($Ws.Cells.Item(1, 1), $Ws.Cells.Item(20, 35)).Value2
+    if ($null -eq $vals -or -not ($vals -is [System.Array]) -or $vals.Rank -ne 2) { return 0 }
+
+    $rMax = $vals.GetLength(0)
+    $cMax = $vals.GetLength(1)
+    for ($r = 1; $r -le $rMax; $r++) {
+        for ($c = 1; $c -le $cMax; $c++) {
+            $val = $vals[$r, $c]
+            if ($null -eq $val) { continue }
+            $label = (Normalize-Text $val).Replace(" ", "")
+            if ($simpleMap.ContainsKey($label) -and -not [string]::IsNullOrEmpty($simpleMap[$label])) {
+                $cell = $Ws.Cells.Item($r, $c)
+                $mergeCols = if ($cell.MergeCells) { [int]$cell.MergeArea.Columns.Count } else { 1 }
+                $target = $Ws.Cells.Item($r, $c + $mergeCols)
+                if ($target.MergeCells) { $target = $target.MergeArea.Cells.Item(1, 1) }
+                if (Is-Formula $target) { continue }
+                if ($label -eq "点検年月日") {
+                    if ($IsSource -and $null -ne $target.Value2) {
+                        try { $Ws.Range("X36").Value2 = $target.Value2 } catch {}
+                    }
+                    $nf = [string]$target.NumberFormat
+                    if ($null -ne $dateObj -and ($IsSource -or ($target.Value -is [DateTime]) -or $nf.Contains("ggge"))) {
+                        $target.Value = $dateObj
+                    } else {
+                        $target.Value2 = $reiwaDate
+                    }
+                } else {
+                    $target.Value2 = $simpleMap[$label]
+                }
+                $updated++
+            } elseif ($label -eq "点検時刻" -and (-not [string]::IsNullOrEmpty($startT) -or -not [string]::IsNullOrEmpty($endT))) {
+                $cell = $Ws.Cells.Item($r, $c)
+                $mergeCols = if ($cell.MergeCells) { [int]$cell.MergeArea.Columns.Count } else { 1 }
+                $c1 = $c + $mergeCols
+                $startCell = $Ws.Cells.Item($r, $c1)
+                if ($startCell.MergeCells) { $startCell = $startCell.MergeArea.Cells.Item(1, 1) }
+                if (-not [string]::IsNullOrEmpty($startT) -and -not (Is-Formula $startCell)) {
+                    if ($null -ne $startFrac -and ($IsSource -or ($startCell.Value2 -is [double]) -or ($startCell.Value2 -is [int]))) {
+                        $startCell.Value2 = [double]$startFrac
+                    } else {
+                        $startCell.Value2 = $startT
+                    }
+                    $updated++
+                }
+                $c1Cell = $Ws.Cells.Item($r, $c1)
+                $c1Span = if ($c1Cell.MergeCells) { [int]$c1Cell.MergeArea.Columns.Count } else { 1 }
+                $cTilde = $c1 + $c1Span
+                $tildeCell = $Ws.Cells.Item($r, $cTilde)
+                $tildeSpan = if ($tildeCell.MergeCells) { [int]$tildeCell.MergeArea.Columns.Count } else { 1 }
+                $cEnd = $cTilde + $tildeSpan
+                $endCell = $Ws.Cells.Item($r, $cEnd)
+                if ($endCell.MergeCells) { $endCell = $endCell.MergeArea.Cells.Item(1, 1) }
+                if (-not [string]::IsNullOrEmpty($endT) -and -not (Is-Formula $endCell)) {
+                    if ($null -ne $endFrac -and ($IsSource -or ($endCell.Value2 -is [double]) -or ($endCell.Value2 -is [int]))) {
+                        $endCell.Value2 = [double]$endFrac
+                    } else {
+                        $endCell.Value2 = $endT
+                    }
+                    $updated++
+                }
+            }
+        }
+    }
+    return $updated
+}
+
+function Update-Form6 {
+    param($Ws, $LookupObj)
+    $usedRows = [Math]::Min([int]$Ws.UsedRange.Rows.Count + [int]$Ws.UsedRange.Row, 5000)
+    $usedCols = [Math]::Min([int]$Ws.UsedRange.Columns.Count + [int]$Ws.UsedRange.Column, 40)
+    $vals = $Ws.Range($Ws.Cells.Item(1, 1), $Ws.Cells.Item($usedRows, $usedCols)).Value2
+    if ($null -eq $vals -or -not ($vals -is [System.Array]) -or $vals.Rank -ne 2) { return 0 }
+
+    $headers = New-Object System.Collections.ArrayList
+    $rMax = $vals.GetLength(0)
+    $cMax = $vals.GetLength(1)
+    for ($r = 1; $r -le $rMax; $r++) {
+        for ($c = 1; $c -le $cMax; $c++) {
+            $val = $vals[$r, $c]
+            if ($null -eq $val) { continue }
+            $txt = (Normalize-Text $val).Replace(" ", "")
+            if ($txt -eq "写真番号") {
+                $cell = $Ws.Cells.Item($r, $c)
+                $span = if ($cell.MergeCells) { [int]$cell.MergeArea.Columns.Count } else { 1 }
+                $numVal = $Ws.Cells.Item($r, $c + $span).Value2
+                $key = Normalize-PhotoKey $numVal
+                if ($null -ne $key) {
+                    [void]$headers.Add(@{ R = $r; C = $c; Key = $key })
+                }
+            }
+        }
+    }
+    if ($headers.Count -eq 0) { return 0 }
+
+    $headerCols = @($headers | ForEach-Object { $_.C } | Sort-Object -Unique)
+    $headerRows = @($headers | ForEach-Object { $_.R } | Sort-Object -Unique)
+
+    $pasted = 0
+    foreach ($h in $headers) {
+        $r = $h.R
+        $c = $h.C
+        $key = $h.Key
+        $info = Get-LookupEntry $LookupObj $key
+        if ($null -eq $info) { continue }
+
+        $colIdx = [Array]::IndexOf($headerCols, $c)
+        if ($colIdx + 1 -lt $headerCols.Count) {
+            $endCol = $headerCols[$colIdx + 1] - 1
+        } else {
+            $colWidth = if ($headerCols.Count -ge 2) { $headerCols[1] - $headerCols[0] } else { 13 }
+            $endCol = [Math]::Min($usedCols + 5, $c + $colWidth - 1)
+        }
+
+        $nextRows = @($headerRows | Where-Object { $_ -gt $r })
+        $endRow = if ($nextRows.Count -gt 0) { [Math]::Min($nextRows[0] - 1, $r + 19) } else { $r + 19 }
+        $boxStartRow = [Math]::Min($endRow, $r + 4)
+
+        $slotLeft = [double]$Ws.Cells.Item($r, $c).Left
+        $slotTop = [double]$Ws.Cells.Item($r + 1, $c).Top
+        $endColCell = $Ws.Cells.Item($r, $endCol)
+        $slotRight = [double]$endColCell.Left + [double]$endColCell.Width
+        $endRowCell = $Ws.Cells.Item($endRow, $c)
+        $slotBottom = [double]$endRowCell.Top + [double]$endRowCell.Height
+
+        $boxLeft = $slotLeft + 4.0
+        $boxTop = [double]$Ws.Cells.Item($boxStartRow, $c).Top + 2.0
+        $boxW = [Math]::Max(40.0, $slotRight - $slotLeft - 8.0)
+        $boxH = [Math]::Max(40.0, $slotBottom - $boxTop - 4.0)
+
+        $existing = Get-ShapesInBox $Ws $slotLeft $slotTop $slotRight $slotBottom
+        if ($existing.Count -gt 0) {
+            $ref = $existing[0]
+            $boxLeft = [double]$ref.Left
+            $boxTop = [double]$ref.Top
+            $boxW = [double]$ref.Width
+            $boxH = [double]$ref.Height
+            foreach ($shp in $existing) { $shp.Delete() }
+        }
+
+        $rect = Fit-Rect ([double]$info.width) ([double]$info.height) $boxLeft $boxTop $boxW $boxH 2.0
+        $Ws.Shapes.AddPicture([string]$info.path, 0, -1, [single]$rect.L, [single]$rect.T, [single]$rect.W, [single]$rect.H) | Out-Null
+        $pasted++
+        Write-Output ("LOG:  [" + $Ws.Name + "] Pasted photo #" + $key + " -> " + $info.orig_name)
+    }
+    return $pasted
+}
+
+function Update-Form7 {
+    param($Ws, $LookupObj, [string]$ShortNewDate)
+    $usedRows = [Math]::Min([int]$Ws.UsedRange.Rows.Count + [int]$Ws.UsedRange.Row, 800)
+    $usedCols = [Math]::Min([int]$Ws.UsedRange.Columns.Count + [int]$Ws.UsedRange.Column, 45)
+    $vals = $Ws.Range($Ws.Cells.Item(1, 1), $Ws.Cells.Item($usedRows, $usedCols)).Value2
+    if ($null -eq $vals -or -not ($vals -is [System.Array]) -or $vals.Rank -ne 2) { return 0 }
+
+    $curColStart = $null
+    $prevColStart = $null
+    $numCol = $null
+    $headerBottomRow = 1
+
+    $rScanMax = [Math]::Min(25, $vals.GetLength(0))
+    $cMax = $vals.GetLength(1)
+    for ($r = 1; $r -le $rScanMax; $r++) {
+        for ($c = 1; $c -le $cMax; $c++) {
+            $val = $vals[$r, $c]
+            if ($null -eq $val) { continue }
+            $txt = (Normalize-Text $val).Replace(" ", "").Replace("`n", "").Replace("`r", "")
+            if ($txt.Contains("写真番号") -and $null -eq $numCol) {
+                $numCol = $c
+                $cell = $Ws.Cells.Item($r, $c)
+                $spanR = if ($cell.MergeCells) { [int]$cell.MergeArea.Rows.Count } else { 1 }
+                $headerBottomRow = [Math]::Max($headerBottomRow, $r + $spanR - 1)
+            } elseif ($txt.Contains("今回調査") -and $null -eq $curColStart) {
+                $curColStart = $c
+                $headerBottomRow = [Math]::Max($headerBottomRow, $r)
+            } elseif ($txt.Contains("前回調査") -and $null -eq $prevColStart) {
+                $prevColStart = $c
+                $headerBottomRow = [Math]::Max($headerBottomRow, $r)
+            }
+        }
+    }
+
+    if ($null -eq $curColStart -or $null -eq $prevColStart) {
+        Write-Output ("LOG:  [" + $Ws.Name + "] Could not locate 今回調査 / 前回調査 columns; skipped.")
+        return 0
+    }
+    if ($null -eq $numCol) { $numCol = 1 }
+
+    $curColEnd = $prevColStart - 1
+    $colSpan = [Math]::Max(4, $prevColStart - $curColStart)
+    $prevColEnd = [Math]::Min($usedCols + 5, $prevColStart + $colSpan - 1)
+
+    $curDateCell = $null
+    $prevDateCell = $null
+    for ($r = 1; $r -le [Math]::Min(25, $usedRows); $r++) {
+        for ($c = $curColStart; $c -le $prevColEnd; $c++) {
+            $v = $Ws.Cells.Item($r, $c).Value2
+            if ($null -eq $v) { continue }
+            $txt = (Normalize-Text $v).Replace(" ", "")
+            if ($txt -eq "日時") {
+                $cell = $Ws.Cells.Item($r, $c)
+                $span = if ($cell.MergeCells) { [int]$cell.MergeArea.Columns.Count } else { 1 }
+                $valCell = $Ws.Cells.Item($r, $c + $span)
+                if ($valCell.MergeCells) { $valCell = $valCell.MergeArea.Cells.Item(1, 1) }
+                if ($c -lt $prevColStart -and $null -eq $curDateCell) {
+                    $curDateCell = $valCell
+                } elseif ($c -ge $prevColStart -and $null -eq $prevDateCell) {
+                    $prevDateCell = $valCell
+                }
+            }
+        }
+    }
+
+    if ($null -ne $curDateCell -and $null -ne $prevDateCell) {
+        if (-not (Is-Formula $prevDateCell)) {
+            $oldCur = $curDateCell.Value2
+            if ($null -ne $oldCur -and -not [string]::IsNullOrWhiteSpace([string]$oldCur)) {
+                $prevDateCell.Value2 = $oldCur
+            }
+        }
+        if (-not (Is-Formula $curDateCell) -and -not [string]::IsNullOrEmpty($ShortNewDate)) {
+            $curDateCell.Value2 = $ShortNewDate
+        }
+        Write-Output ("LOG:  [" + $Ws.Name + "] Verified/shifted 今回調査 -> 前回調査 date")
+    }
+
+    $rowEntries = New-Object System.Collections.ArrayList
+    $seenRows = @{}
+    for ($r = $headerBottomRow + 1; $r -le $usedRows; $r++) {
+        if ($seenRows.ContainsKey($r)) { continue }
+        $cell = $Ws.Cells.Item($r, $numCol)
+        $key = Normalize-PhotoKey $cell.Value2
+        if ($null -ne $key) {
+            $rEnd = if ($cell.MergeCells) { $r + [int]$cell.MergeArea.Rows.Count - 1 } else { $r }
+            for ($rr = $r; $rr -le $rEnd; $rr++) { $seenRows[$rr] = $true }
+            [void]$rowEntries.Add(@{ Start = $r; End = $rEnd; Key = $key })
+        }
+    }
+
+    for ($i = 0; $i -lt $rowEntries.Count; $i++) {
+        $entry = $rowEntries[$i]
+        if ($entry.End -eq $entry.Start) {
+            if ($i + 1 -lt $rowEntries.Count) {
+                $entry.End = $rowEntries[$i + 1].Start - 1
+            } else {
+                $entry.End = [Math]::Min($usedRows, $entry.Start + 15)
+            }
+        }
+    }
+
+    $curLeft = [double]$Ws.Cells.Item(1, $curColStart).Left
+    $curEndCell = $Ws.Cells.Item(1, $curColEnd)
+    $curRight = [double]$curEndCell.Left + [double]$curEndCell.Width
+    $prevLeft = [double]$Ws.Cells.Item(1, $prevColStart).Left
+    $prevEndCell = $Ws.Cells.Item(1, $prevColEnd)
+    $prevRight = [double]$prevEndCell.Left + [double]$prevEndCell.Width
+    $shiftDx = $prevLeft - $curLeft
+
+    $updated = 0
+    foreach ($entry in $rowEntries) {
+        $rStart = $entry.Start
+        $rEnd = $entry.End
+        $key = $entry.Key
+        $boxTop = [double]$Ws.Cells.Item($rStart, $curColStart).Top
+        $endCell = $Ws.Cells.Item($rEnd, $curColStart)
+        $boxBottom = [double]$endCell.Top + [double]$endCell.Height
+        $boxH = [Math]::Max(30.0, $boxBottom - $boxTop)
+
+        $prevShapes = Get-ShapesInBox $Ws $prevLeft $boxTop $prevRight $boxBottom
+        foreach ($shp in $prevShapes) { $shp.Delete() }
+
+        $curShapes = Get-ShapesInBox $Ws $curLeft $boxTop $curRight $boxBottom
+        $cL = $curLeft + 4.0
+        $cT = $boxTop + 4.0
+        $cW = [Math]::Max(30.0, $curRight - $curLeft - 8.0)
+        $cH = [Math]::Max(30.0, $boxH - 8.0)
+        if ($curShapes.Count -gt 0) {
+            $refC = $curShapes[0]
+            $cL = [double]$refC.Left
+            $cT = [double]$refC.Top
+            $cW = [double]$refC.Width
+            $cH = [double]$refC.Height
+            foreach ($shp in $curShapes) {
+                $shp.Left = [single]([double]$shp.Left + $shiftDx)
+            }
+        }
+
+        $info = Get-LookupEntry $LookupObj $key
+        if ($null -ne $info) {
+            $rect = Fit-Rect ([double]$info.width) ([double]$info.height) $cL $cT $cW $cH 1.0
+            $Ws.Shapes.AddPicture([string]$info.path, 0, -1, [single]$rect.L, [single]$rect.T, [single]$rect.W, [single]$rect.H) | Out-Null
+            $updated++
+            Write-Output ("LOG:  [" + $Ws.Name + "] Row #" + $key + ": shifted 今回->前回 & pasted " + $info.orig_name)
+        } else {
+            Write-Output ("LOG:  [" + $Ws.Name + "] Row #" + $key + ": shifted 今回->前回 (no new photo #" + $key + ")")
+        }
+    }
+    return $updated
+}
+
+$job = [System.IO.File]::ReadAllText($JobJsonPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+$excel = $null
+$wb = $null
+$sheetsUpdated = New-Object System.Collections.ArrayList
+$photosPasted = 0
+
+try {
+    $excel = New-Object -ComObject Excel.Application
+    $excel.Visible = $false
+    $excel.DisplayAlerts = $false
+    $excel.ScreenUpdating = $false
+
+    $wb = $excel.Workbooks.Open([string]$job.excel_path, 0, $false)
+
+    # Pass 1: Update 様式-4 source metadata sheet first
+    foreach ($ws in @($wb.Worksheets)) {
+        if ((Match-SheetKind ([string]$ws.Name)) -eq "4") {
+            Write-Output ("LOG:Updating source metadata sheet: " + $ws.Name)
+            [void](Update-Metadata $ws $job.meta $true)
+            [void]$sheetsUpdated.Add([string]$ws.Name)
+        }
+    }
+
+    # Pass 2: Update 様式-6-1, 6-2, 7-1, 7-2
+    foreach ($ws in @($wb.Worksheets)) {
+        $kind = Match-SheetKind ([string]$ws.Name)
+        if ($kind -in @("6-1", "6-2", "7-1", "7-2")) {
+            [void](Update-Metadata $ws $job.meta $false)
+        }
+        if ($kind -eq "6-1") {
+            Write-Output ("LOG:Updating sheet: " + $ws.Name)
+            $photosPasted += [int](Update-Form6 $ws $job.lookup_6_1)
+            [void]$sheetsUpdated.Add([string]$ws.Name)
+        } elseif ($kind -eq "6-2") {
+            Write-Output ("LOG:Updating sheet: " + $ws.Name)
+            $photosPasted += [int](Update-Form6 $ws $job.lookup_6_2)
+            [void]$sheetsUpdated.Add([string]$ws.Name)
+        } elseif ($kind -eq "7-1") {
+            Write-Output ("LOG:Updating sheet: " + $ws.Name)
+            $photosPasted += [int](Update-Form7 $ws $job.lookup_6_1 ([string]$job.short_new_date))
+            [void]$sheetsUpdated.Add([string]$ws.Name)
+        } elseif ($kind -eq "7-2") {
+            Write-Output ("LOG:Updating sheet: " + $ws.Name)
+            $photosPasted += [int](Update-Form7 $ws $job.lookup_6_2 ([string]$job.short_new_date))
+            [void]$sheetsUpdated.Add([string]$ws.Name)
+        }
+    }
+
+    $wb.Save()
+    $wb.Close($false)
+    $wb = $null
+
+    $resObj = @{
+        engine = "excel_com_ps"
+        sheets_updated = @($sheetsUpdated)
+        photos_pasted = $photosPasted
+    }
+    Write-Output ("RESULT:" + ($resObj | ConvertTo-Json -Compress))
+} finally {
+    if ($null -ne $wb) {
+        try { $wb.Close($false) } catch {}
+    }
+    if ($null -ne $excel) {
+        try { $excel.Quit() } catch {}
+        try { [System.Runtime.InteropServices.Marshal]::ReleaseComObject($excel) | Out-Null } catch {}
+    }
+    [GC]::Collect()
+    [GC]::WaitForPendingFinalizers()
+}
+"""
+
+
+def _prepare_lookup_for_ps(lookup: Dict[str, str], temp_dir: Path) -> Dict[str, Dict[str, Any]]:
+    prepared: Dict[str, Dict[str, Any]] = {}
+    for key, orig_path in lookup.items():
+        img_file = prepare_excel_image(orig_path, temp_dir)
+        with Image.open(img_file) as im:
+            iw, ih = im.size
+        prepared[str(key)] = {
+            "path": os.path.abspath(img_file),
+            "orig_name": Path(orig_path).name,
+            "width": int(iw),
+            "height": int(ih),
+        }
+    return prepared
+
+
+def _process_excel_powershell_com(
+    excel_path: Path,
+    meta: Dict[str, str],
+    lookup_6_1: Dict[str, str],
+    lookup_6_2: Dict[str, str],
+    temp_dir: Path,
+    log_cb: Callable[[str], None],
+) -> Dict[str, Any]:
+    """
+    Zero-dependency Windows Excel COM engine via built-in powershell.exe.
+    Requires neither pywin32 nor openpyxl — only Microsoft Excel on Windows.
+    """
+    if sys.platform != "win32":
+        raise RuntimeError("PowerShell Excel COM is only available on Windows.")
+
+    date_obj = parse_date_obj(meta.get("inspection_date", ""))
+    job = {
+        "excel_path": os.path.abspath(str(excel_path)),
+        "short_new_date": format_short_jp_date(meta.get("inspection_date", "")),
+        "meta": {
+            "bureau": meta.get("bureau", ""),
+            "office": meta.get("office", ""),
+            "inspection_type": meta.get("inspection_type", ""),
+            "inspection_method": meta.get("inspection_method", ""),
+            "inspectors": meta.get("inspectors", ""),
+            "date_ymd": [date_obj.year, date_obj.month, date_obj.day] if date_obj else None,
+            "reiwa_date": format_reiwa_date(meta.get("inspection_date", "")),
+            "start_frac": parse_time_fraction(meta.get("start_time", "")),
+            "end_frac": parse_time_fraction(meta.get("end_time", "")),
+            "start_t": format_jp_time(meta.get("start_time", "")),
+            "end_t": format_jp_time(meta.get("end_time", "")),
+        },
+        "lookup_6_1": _prepare_lookup_for_ps(lookup_6_1, temp_dir),
+        "lookup_6_2": _prepare_lookup_for_ps(lookup_6_2, temp_dir),
+    }
+
+    ps_script = temp_dir / "wf_excel_com.ps1"
+    job_json = temp_dir / "wf_excel_job.json"
+    # UTF-8 with BOM so Windows PowerShell 5.1 parses Japanese literals reliably
+    ps_script.write_text(_POWERSHELL_EXCEL_COM_SCRIPT, encoding="utf-8-sig")
+    job_json.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
+
+    ps_exe = shutil.which("powershell.exe") or shutil.which("powershell") or "powershell.exe"
+    proc = subprocess.run(
+        [
+            ps_exe,
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy", "Bypass",
+            "-File", str(ps_script),
+            "-JobJsonPath", str(job_json),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=600,
+    )
+
+    stats: Optional[Dict[str, Any]] = None
+    for raw_line in (proc.stdout or "").splitlines():
+        if raw_line.startswith("LOG:"):
+            log_cb(raw_line[4:])
+        elif raw_line.startswith("RESULT:"):
+            stats = json.loads(raw_line[7:])
+
+    if proc.returncode != 0 or stats is None:
+        err_msg = (proc.stderr or proc.stdout or f"PowerShell exited with code {proc.returncode}").strip()
+        # Trim noisy PowerShell stack lines to first meaningful error line
+        err_first = next((ln.strip() for ln in err_msg.splitlines() if ln.strip()), err_msg)
+        raise RuntimeError(f"PowerShell Excel COM failed: {err_first}")
+
+    # Normalize sheets_updated in case ConvertTo-Json serialized a single-element array as a string
+    su = stats.get("sheets_updated")
+    if isinstance(su, str):
+        stats["sheets_updated"] = [su]
+    elif su is None:
+        stats["sheets_updated"] = []
+    return stats
+
+
+
+# ==============================================================================
 # ENGINE 2: OPENPYXL FALLBACK (CROSS-PLATFORM & NO EXCEL LICENSE REQUIRED)
 # ==============================================================================
 
@@ -1027,14 +1615,33 @@ def generate_facility_output(
         with tempfile.TemporaryDirectory(prefix="wf_excel_") as tmp_str:
             temp_dir = Path(tmp_str)
             use_com = (excel_engine == "com") or (excel_engine == "auto" and sys.platform == "win32")
-            if use_com:
-                try:
-                    excel_stats = _process_excel_com(dst_excel, meta, lookup_6_1, lookup_6_2, temp_dir, _log)
-                except Exception as exc:
-                    _log(f"  Excel COM unavailable ({exc}); falling back to openpyxl engine...")
+            try:
+                if use_com:
+                    try:
+                        excel_stats = _process_excel_com(dst_excel, meta, lookup_6_1, lookup_6_2, temp_dir, _log)
+                    except Exception as exc_com:
+                        _log(f"  pywin32 Excel COM unavailable ({exc_com}); trying built-in PowerShell Excel COM...")
+                        try:
+                            excel_stats = _process_excel_powershell_com(
+                                dst_excel, meta, lookup_6_1, lookup_6_2, temp_dir, _log
+                            )
+                        except Exception as exc_ps:
+                            if excel_engine == "com":
+                                raise
+                            _log(f"  PowerShell Excel COM unavailable ({exc_ps}); falling back to openpyxl engine...")
+                            excel_stats = _process_excel_openpyxl(
+                                dst_excel, meta, lookup_6_1, lookup_6_2, temp_dir, _log
+                            )
+                else:
                     excel_stats = _process_excel_openpyxl(dst_excel, meta, lookup_6_1, lookup_6_2, temp_dir, _log)
-            else:
-                excel_stats = _process_excel_openpyxl(dst_excel, meta, lookup_6_1, lookup_6_2, temp_dir, _log)
+            except Exception as exc:
+                _log(f"  [ERROR] Excel update failed: {exc}")
+                excel_stats = {
+                    "engine": f"ERROR: {exc}",
+                    "sheets_updated": [],
+                    "photos_pasted": 0,
+                    "error": str(exc),
+                }
     else:
         _log("Warning: No .xlsm/.xlsx file found for this facility.")
 

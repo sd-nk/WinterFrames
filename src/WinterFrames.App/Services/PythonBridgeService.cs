@@ -11,7 +11,8 @@ public sealed class PythonBridgeService
     public string WorkerScriptPath { get; }
     public string DefaultModelDir { get; }
 
-    private string? _cachedPythonExe;
+    private string? _cachedMlPythonExe;
+    private string? _cachedExcelPythonExe;
 
     public PythonBridgeService()
     {
@@ -20,7 +21,11 @@ public sealed class PythonBridgeService
         DefaultModelDir = Path.Combine(RepoRoot, "models", "dinov2-large-reg");
     }
 
-    public void ClearPythonCache() => _cachedPythonExe = null;
+    public void ClearPythonCache()
+    {
+        _cachedMlPythonExe = null;
+        _cachedExcelPythonExe = null;
+    }
 
     private static string FindRepoRoot()
     {
@@ -34,10 +39,10 @@ public sealed class PythonBridgeService
         return AppContext.BaseDirectory;
     }
 
-    public string? FindPythonExecutable()
+    private void DiscoverPythonEnvironments()
     {
-        if (!string.IsNullOrWhiteSpace(_cachedPythonExe))
-            return _cachedPythonExe;
+        if (!string.IsNullOrWhiteSpace(_cachedMlPythonExe) && !string.IsNullOrWhiteSpace(_cachedExcelPythonExe))
+            return;
 
         var candidates = new List<string>
         {
@@ -99,21 +104,29 @@ public sealed class PythonBridgeService
             }
         }
 
-        string? bestCandidate = null;
-        int bestScore = -1;
+        string? bestMl = null;
+        int bestMlScore = -1;
+        string? bestExcel = null;
+        int bestExcelScore = -1;
 
         const string probeScript =
-            "import importlib.util as u; " +
-            "s = 1; " +
-            "s += 10 if (u.find_spec('numpy') and u.find_spec('PIL') and u.find_spec('openpyxl')) else 0; " +
-            "s += 20 if (u.find_spec('torch') and u.find_spec('transformers')) else 0; " +
+            "import importlib.util as u\n" +
+            "has_pil = bool(u.find_spec('PIL'))\n" +
+            "has_np = bool(u.find_spec('numpy'))\n" +
+            "has_st = bool(u.find_spec('safetensors'))\n" +
+            "has_ox = bool(u.find_spec('openpyxl'))\n" +
+            "has_com = bool(u.find_spec('win32com'))\n" +
+            "has_torch = bool(u.find_spec('torch'))\n" +
             "cuda = 0\n" +
-            "try:\n" +
-            " import torch\n" +
-            " cuda = 100 if torch.cuda.is_available() else 0\n" +
-            "except Exception:\n" +
-            " pass\n" +
-            "print('SCORE:' + str(s + cuda))";
+            "if has_torch:\n" +
+            " try:\n" +
+            "  import torch\n" +
+            "  cuda = 100 if torch.cuda.is_available() else 0\n" +
+            " except Exception:\n" +
+            "  pass\n" +
+            "ml = 1 + (10 if (has_np and has_pil) else 0) + (10 if has_st else 0) + (20 if has_torch else 0) + cuda\n" +
+            "ex = 1 + (20 if has_pil else 0) + (40 if has_com else 0) + (30 if has_ox else 0) + (5 if has_np else 0)\n" +
+            "print(f'SCORES:{ml},{ex}')";
 
         foreach (var cand in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
         {
@@ -135,15 +148,26 @@ public sealed class PythonBridgeService
                 if (p != null && p.WaitForExit(6000))
                 {
                     var stdout = p.StandardOutput.ReadToEnd();
-                    var idx = stdout.IndexOf("SCORE:", StringComparison.Ordinal);
+                    var idx = stdout.IndexOf("SCORES:", StringComparison.Ordinal);
                     if (idx >= 0)
                     {
-                        var numStr = stdout[(idx + 6)..].Trim().Split('\r', '\n', ' ')[0];
-                        if (int.TryParse(numStr, out int score) && score > bestScore)
+                        var pairStr = stdout[(idx + 7)..].Trim().Split('\r', '\n', ' ')[0];
+                        var parts = pairStr.Split(',');
+                        if (parts.Length == 2
+                            && int.TryParse(parts[0], out int mlScore)
+                            && int.TryParse(parts[1], out int exScore))
                         {
-                            bestScore = score;
-                            bestCandidate = cand;
-                            if (score >= 131) // Has numpy/PIL/openpyxl + torch/transformers + CUDA!
+                            if (mlScore > bestMlScore)
+                            {
+                                bestMlScore = mlScore;
+                                bestMl = cand;
+                            }
+                            if (exScore > bestExcelScore)
+                            {
+                                bestExcelScore = exScore;
+                                bestExcel = cand;
+                            }
+                            if (bestMlScore >= 141 && bestExcelScore >= 91)
                                 break;
                         }
                     }
@@ -155,8 +179,20 @@ public sealed class PythonBridgeService
             }
         }
 
-        _cachedPythonExe = bestCandidate;
-        return bestCandidate;
+        _cachedMlPythonExe = bestMl;
+        _cachedExcelPythonExe = bestExcel ?? bestMl;
+    }
+
+    public string? FindPythonExecutable()
+    {
+        DiscoverPythonEnvironments();
+        return _cachedMlPythonExe;
+    }
+
+    public string? FindExcelPythonExecutable()
+    {
+        DiscoverPythonEnvironments();
+        return _cachedExcelPythonExe ?? _cachedMlPythonExe;
     }
 
     public Task<string?> FindPythonExecutableAsync() => Task.Run(FindPythonExecutable);
@@ -172,7 +208,9 @@ public sealed class PythonBridgeService
         // Always execute process startup & stream reading on a thread-pool thread so the WPF UI NEVER freezes!
         return Task.Run(async () =>
         {
-            var pythonExe = FindPythonExecutable()
+            var isExcelCmd = string.Equals(command, "scan", StringComparison.OrdinalIgnoreCase)
+                             || string.Equals(command, "generate", StringComparison.OrdinalIgnoreCase);
+            var pythonExe = (isExcelCmd ? FindExcelPythonExecutable() : FindPythonExecutable())
                 ?? throw new InvalidOperationException("Python was not found. Please install Python 3.10+ or run setup_python.bat.");
 
             if (!File.Exists(WorkerScriptPath))

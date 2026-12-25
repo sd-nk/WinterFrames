@@ -3,9 +3,12 @@ WinterFrames - Folder Scanner, Facility Pairing, EXIF & Excel Metadata Extractor
 """
 from __future__ import annotations
 
+import datetime
 import os
 import re
 import unicodedata
+import xml.etree.ElementTree as ET
+import zipfile
 from collections import Counter
 from dataclasses import dataclass, asdict
 from difflib import SequenceMatcher
@@ -244,7 +247,10 @@ def extract_excel_metadata(excel_path: Optional[Path]) -> Dict[str, Any]:
 
     try:
         import openpyxl
+    except ImportError:
+        return _extract_excel_metadata_stdlib(excel_path, result)
 
+    try:
         wb = openpyxl.load_workbook(excel_path, read_only=True, data_only=True)
         sheet_names = list(wb.sheetnames)
         result["sheets_found"] = sheet_names
@@ -313,6 +319,162 @@ def extract_excel_metadata(excel_path: Optional[Path]) -> Dict[str, Any]:
             if found_any:
                 break
         wb.close()
+    except Exception as e:
+        result["error"] = str(e)
+
+    return result
+
+
+def _col_letters_to_idx(letters: str) -> int:
+    idx = 0
+    for ch in letters.upper():
+        idx = idx * 26 + (ord(ch) - ord("A") + 1)
+    return idx - 1
+
+
+def _extract_excel_metadata_stdlib(excel_path: Path, result: Dict[str, Any]) -> Dict[str, Any]:
+    """Pure-stdlib (.zip + XML) fallback for reading Excel metadata when openpyxl is not installed."""
+    ns_main = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    ns_rel = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+
+    def _fmt_time(val: Any) -> str:
+        try:
+            fv = float(val)
+            if 0.0 <= fv < 1.0:
+                total_min = int(round(fv * 24 * 60))
+                h, m = divmod(total_min, 60)
+                return f"{h:02d}:{m:02d}"
+        except (TypeError, ValueError):
+            pass
+        return str(val).strip()
+
+    def _fmt_date(val: Any) -> str:
+        try:
+            fv = float(val)
+            if fv > 20000:
+                dt = datetime.datetime(1899, 12, 30) + datetime.timedelta(days=int(fv))
+                return f"{dt.year:04d}-{dt.month:02d}-{dt.day:02d}"
+        except (TypeError, ValueError):
+            pass
+        return str(val).strip()
+
+    label_map = {
+        "地整": "bureau",
+        "事務所": "office",
+        "点検種別": "inspection_type",
+        "点検手法": "inspection_method",
+        "点検年月日": "old_date",
+        "点検者": "inspectors",
+    }
+
+    try:
+        with zipfile.ZipFile(excel_path, "r") as zf:
+            names = set(zf.namelist())
+            if "xl/workbook.xml" not in names:
+                return result
+
+            # 1) Map rId -> target path
+            rel_map: Dict[str, str] = {}
+            if "xl/_rels/workbook.xml.rels" in names:
+                rels_root = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+                for rel in rels_root:
+                    rid = rel.attrib.get("Id", "")
+                    tgt = rel.attrib.get("Target", "").lstrip("/")
+                    if tgt and not tgt.startswith("xl/"):
+                        tgt = f"xl/{tgt}"
+                    if rid and tgt:
+                        rel_map[rid] = tgt
+
+            # 2) Read sheet names & targets
+            wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
+            sheet_entries: List[Tuple[str, str]] = []
+            for sh in wb_root.iter(f"{ns_main}sheet"):
+                sname = sh.attrib.get("name", "")
+                rid = sh.attrib.get(f"{ns_rel}id", "")
+                if sname:
+                    sheet_entries.append((sname, rel_map.get(rid, "")))
+
+            sheet_names = [s for s, _ in sheet_entries]
+            result["sheets_found"] = sheet_names
+
+            # 3) Read shared strings if present
+            shared_strings: List[str] = []
+            if "xl/sharedStrings.xml" in names:
+                ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+                for si in ss_root.findall(f"{ns_main}si"):
+                    parts = [t.text or "" for t in si.iter(f"{ns_main}t")]
+                    shared_strings.append("".join(parts))
+
+            # 4) Prioritize 様式-4, 6-1, 6-2, 7-1
+            sheet_target_map = dict(sheet_entries)
+            target_sheets: List[str] = []
+            for s in sheet_names:
+                norm = normalize_text(s).replace(" ", "")
+                if "様式-4" in norm or "様式4" in norm:
+                    target_sheets.insert(0, s)
+                elif "6-1" in norm or "6－1" in s:
+                    target_sheets.append(s)
+                elif "6-2" in norm or "7-1" in norm:
+                    target_sheets.append(s)
+            if not target_sheets and sheet_names:
+                target_sheets = sheet_names[:3]
+
+            for sname in target_sheets:
+                target_xml = sheet_target_map.get(sname, "")
+                if not target_xml or target_xml not in names:
+                    continue
+                ws_root = ET.fromstring(zf.read(target_xml))
+                grid: List[List[Any]] = [[None] * 40 for _ in range(25)]
+                for row_el in ws_root.iter(f"{ns_main}row"):
+                    r_attr = row_el.attrib.get("r")
+                    if r_attr and int(r_attr) > 25:
+                        continue
+                    for c_el in row_el.findall(f"{ns_main}c"):
+                        ref = c_el.attrib.get("r", "")
+                        m = re.match(r"^([A-Za-z]+)(\d+)$", ref)
+                        if not m:
+                            continue
+                        r_idx = int(m.group(2)) - 1
+                        c_idx = _col_letters_to_idx(m.group(1))
+                        if not (0 <= r_idx < 25 and 0 <= c_idx < 40):
+                            continue
+                        ctype = c_el.attrib.get("t", "")
+                        val: Any = None
+                        if ctype == "inlineStr":
+                            val = "".join(t.text or "" for t in c_el.iter(f"{ns_main}t"))
+                        else:
+                            v_el = c_el.find(f"{ns_main}v")
+                            if v_el is not None and v_el.text is not None:
+                                if ctype == "s":
+                                    idx = int(v_el.text)
+                                    val = shared_strings[idx] if 0 <= idx < len(shared_strings) else ""
+                                else:
+                                    val = v_el.text
+                        grid[r_idx][c_idx] = val
+
+                found_any = False
+                for row in grid:
+                    for c_idx, val in enumerate(row):
+                        if val is None:
+                            continue
+                        text = normalize_text(str(val)).replace(" ", "")
+                        if text in label_map:
+                            for nxt in row[c_idx + 1 : c_idx + 8]:
+                                if nxt is not None and str(nxt).strip() != "":
+                                    key = label_map[text]
+                                    result[key] = _fmt_date(nxt) if key == "old_date" else str(nxt).strip()
+                                    found_any = True
+                                    break
+                        elif text == "点検時刻":
+                            vals = [x for x in row[c_idx + 1 : c_idx + 10] if x is not None and str(x).strip() != ""]
+                            time_parts = [_fmt_time(v) for v in vals if str(v).strip() not in ("～", "~", "-", "−")]
+                            if len(time_parts) >= 1:
+                                result["old_start_time"] = time_parts[0]
+                                found_any = True
+                            if len(time_parts) >= 2:
+                                result["old_end_time"] = time_parts[1]
+                if found_any:
+                    break
     except Exception as e:
         result["error"] = str(e)
 

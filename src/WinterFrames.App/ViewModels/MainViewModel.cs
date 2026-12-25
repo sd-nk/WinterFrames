@@ -759,19 +759,33 @@ public sealed class MainViewModel : ViewModelBase
                 onLog: AddLog);
 
             var lines = new List<string>();
+            int errorCount = 0;
             foreach (var s in data.GetProperty("summaries").EnumerateArray())
             {
                 var facName = s.GetProperty("facility").GetString();
                 var copied = s.GetProperty("copied_photos").GetInt32();
                 var exStats = s.GetProperty("excel_stats");
                 var pasted = exStats.GetProperty("photos_pasted").GetInt32();
-                var eng = exStats.GetProperty("engine").GetString();
-                lines.Add($"✓ {facName} — {copied} photos copied, {pasted} Excel photos updated ({eng})");
+                var eng = exStats.GetProperty("engine").GetString() ?? "";
+                bool hasError = eng.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase)
+                                || (exStats.TryGetProperty("error", out var errProp) && !string.IsNullOrWhiteSpace(errProp.GetString()));
+                if (hasError)
+                {
+                    errorCount++;
+                    lines.Add($"✗ {facName} — {copied} photos copied, {pasted} Excel photos updated ({eng})");
+                }
+                else
+                {
+                    lines.Add($"✓ {facName} — {copied} photos copied, {pasted} Excel photos updated ({eng})");
+                }
             }
 
             GenerationSummaryText = string.Join(Environment.NewLine, lines);
             HasGeneratedOutput = true;
-            AddLog("info", $"Generation complete! Output saved to: {OutputRootFolder}");
+            if (errorCount > 0)
+                AddLog("error", $"Generation finished with {errorCount} error(s). Check log above. Output folder: {OutputRootFolder}");
+            else
+                AddLog("info", $"Generation complete! Output saved to: {OutputRootFolder}");
         }
         catch (Exception ex)
         {
