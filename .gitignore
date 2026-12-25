@@ -25,5 +25,9 @@ Generated_Report_*/
 *.tmp
 ~$*.xlsm
 ~$*.xlsx
+
+# Local corporate proxy credentials (never commit!)
+proxy.txt
+
 /models
 /models

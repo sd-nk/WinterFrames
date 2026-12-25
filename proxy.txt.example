@@ -1,0 +1,11 @@
+# Copy this file to proxy.txt (in the same folder) and fill in your corporate proxy details.
+# proxy.txt is in .gitignore so your password will NEVER be uploaded to GitHub.
+#
+# You can type your password normally even if it contains #, @, %, &, !, or spaces —
+# setup_python.bat will URL-encode it automatically!
+# Leave HOST empty (or delete proxy.txt) if you don't use a proxy.
+
+HOST=
+PORT=8080
+USER=
+PASSWORD=
